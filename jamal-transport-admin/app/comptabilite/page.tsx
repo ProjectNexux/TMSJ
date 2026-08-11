@@ -8,11 +8,11 @@ import { getCompanyOptions, getLedgerEntries, getSiteOptions, getTotals } from "
 
 export const dynamic = "force-dynamic";
 
-export default function AccountingPage() {
-  const totals = getTotals();
-  const entries = getLedgerEntries();
-  const companies = getCompanyOptions();
-  const sites = getSiteOptions();
+export default async function AccountingPage() {
+  const totals = await getTotals();
+  const entries = await getLedgerEntries();
+  const companies = await getCompanyOptions();
+  const sites = await getSiteOptions();
   const pending = entries.filter((entry) => !["Pret", "Envoye comptable", "Paye"].includes(entry.status)).length;
 
   return (

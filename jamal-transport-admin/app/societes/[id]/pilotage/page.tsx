@@ -19,11 +19,11 @@ export default async function CompanySteeringPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const tasks = getTasksByCompany(id);
-  const sites = getSiteOptionsByCompany(id);
+  const tasks = await getTasksByCompany(id);
+  const sites = await getSiteOptionsByCompany(id);
   const open = tasks.filter((t) => t.status !== "Termine").length;
   const critical = tasks.filter((t) => t.priority === "Critique").length;
   const blocked = tasks.filter((t) => t.status === "Bloque").length;

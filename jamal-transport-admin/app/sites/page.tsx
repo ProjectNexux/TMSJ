@@ -5,8 +5,8 @@ import { getSites } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-export default function SitesPage() {
-  const sites = getSites();
+export default async function SitesPage() {
+  const sites = await getSites();
 
   return (
     <main className="page">

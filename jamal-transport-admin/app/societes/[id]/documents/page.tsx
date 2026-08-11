@@ -19,11 +19,11 @@ export default async function CompanyDocumentsPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const documents = getDocumentsByCompanyFull(id);
-  const sites = getSiteOptionsByCompany(id);
+  const documents = await getDocumentsByCompanyFull(id);
+  const sites = await getSiteOptionsByCompany(id);
   const missing = documents.filter((d) => d.status === "Manquant").length;
   const expiring = documents.filter((d) => d.status === "Expire bientot").length;
   const valid = documents.filter((d) => d.status === "Valide").length;

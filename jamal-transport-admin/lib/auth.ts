@@ -1,7 +1,7 @@
 /**
  * lib/auth.ts
  * ═══════════════════════════════════════════════════════════════════════════
- * Gestion des utilisateurs, mots de passe et sessions.
+ * Gestion des utilisateurs, mots de passe et sessions (stockage Supabase).
  *
  * Architecture de sécurité
  * ────────────────────────
@@ -20,7 +20,7 @@ import {
   createHash,
 } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import { one, run } from "@/lib/db";
+import { supa } from "@/lib/db";
 
 // ── Types publics ─────────────────────────────────────────────────────────────
 
@@ -97,19 +97,23 @@ function sha256(token: string): string {
  * Crée une session en base et retourne le token brut (à transmettre au client).
  * En base ne sont stockés que le hash SHA-256 et les métadonnées.
  */
-export function createSession(
+export async function createSession(
   userId: string,
   options: { userAgent?: string; ipAddress?: string } = {},
-): string {
-  const token    = randomBytes(32).toString("hex");
-  const hash     = sha256(token);
+): Promise<string> {
+  const token     = randomBytes(32).toString("hex");
+  const hash      = sha256(token);
   const expiresAt = new Date(Date.now() + SESSION_TTL_HOURS * 3_600_000).toISOString();
 
-  run(
-    `INSERT INTO sessions (id, user_id, token_hash, expires_at, user_agent, ip_address)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [randomUUID(), userId, hash, expiresAt, options.userAgent ?? null, options.ipAddress ?? null],
-  );
+  const { error } = await supa().from("sessions").insert({
+    id: randomUUID(),
+    user_id: userId,
+    token_hash: hash,
+    expires_at: expiresAt,
+    user_agent: options.userAgent ?? null,
+    ip_address: options.ipAddress ?? null,
+  });
+  if (error) throw new Error(`Supabase [createSession]: ${error.message}`);
   return token;
 }
 
@@ -117,83 +121,74 @@ export function createSession(
  * Récupère l'utilisateur associé à un token de session valide (non expiré, actif).
  * Retourne null si le token est invalide, expiré ou si l'utilisateur est désactivé.
  */
-export function getSessionUser(token: string): SessionUser | null {
+export async function getSessionUser(token: string): Promise<SessionUser | null> {
   const hash = sha256(token);
   const now  = new Date().toISOString();
 
-  const row = one<SessionUser & { expires_at: string }>(
-    `SELECT
-       u.id, u.email, u.full_name, u.role, u.company_id,
-       s.expires_at
-     FROM sessions s
-     JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ?
-       AND s.expires_at > ?
-       AND u.is_active = 1`,
-    [hash, now],
-  );
-  if (!row) return null;
+  const { data } = await supa()
+    .from("sessions")
+    .select("expires_at, users(id, email, full_name, role, company_id, is_active)")
+    .eq("token_hash", hash)
+    .gt("expires_at", now)
+    .maybeSingle();
+
+  const user = (data as { users?: SessionUser & { is_active: number } } | null)?.users;
+  if (!user || user.is_active !== 1) return null;
   return {
-    id:         row.id,
-    email:      row.email,
-    full_name:  row.full_name,
-    role:       row.role,
-    company_id: row.company_id,
+    id:         user.id,
+    email:      user.email,
+    full_name:  user.full_name,
+    role:       user.role,
+    company_id: user.company_id,
   };
 }
 
 /**
  * Révoque une session (déconnexion).
  */
-export function deleteSession(token: string): void {
-  run("DELETE FROM sessions WHERE token_hash = ?", [sha256(token)]);
+export async function deleteSession(token: string): Promise<void> {
+  await supa().from("sessions").delete().eq("token_hash", sha256(token));
 }
 
 /**
  * Supprime toutes les sessions expirées.
  * À appeler périodiquement (ex. via un cron ou en début de requête).
  */
-export function pruneExpiredSessions(): void {
-  run("DELETE FROM sessions WHERE expires_at < ?", [new Date().toISOString()]);
+export async function pruneExpiredSessions(): Promise<void> {
+  await supa().from("sessions").delete().lt("expires_at", new Date().toISOString());
 }
 
 /**
  * Révoque toutes les sessions actives d'un utilisateur (ex. changement de mot de passe).
  */
-export function revokeAllUserSessions(userId: string): void {
-  run("DELETE FROM sessions WHERE user_id = ?", [userId]);
+export async function revokeAllUserSessions(userId: string): Promise<void> {
+  await supa().from("sessions").delete().eq("user_id", userId);
 }
 
 // ── Gestion utilisateurs ──────────────────────────────────────────────────────
 
-export function getUserByEmail(email: string): UserRow | null {
-  return (
-    one<UserRow>(
-      `SELECT id, email, full_name, role, company_id,
-              password_hash, is_active, last_login, created_at
-       FROM users
-       WHERE email = ? AND is_active = 1`,
-      [email.toLowerCase().trim()],
-    ) ?? null
-  );
+export async function getUserByEmail(email: string): Promise<UserRow | null> {
+  const { data } = await supa()
+    .from("users")
+    .select("id, email, full_name, role, company_id, password_hash, is_active, last_login, created_at")
+    .eq("email", email.toLowerCase().trim())
+    .eq("is_active", 1)
+    .maybeSingle();
+  return (data as UserRow | null) ?? null;
 }
 
-export function getUserById(id: string): SessionUser | null {
-  return (
-    one<SessionUser>(
-      `SELECT id, email, full_name, role, company_id
-       FROM users
-       WHERE id = ? AND is_active = 1`,
-      [id],
-    ) ?? null
-  );
+export async function getUserById(id: string): Promise<SessionUser | null> {
+  const { data } = await supa()
+    .from("users")
+    .select("id, email, full_name, role, company_id")
+    .eq("id", id)
+    .eq("is_active", 1)
+    .maybeSingle();
+  return (data as SessionUser | null) ?? null;
 }
 
-export function updateLastLogin(userId: string): void {
-  run("UPDATE users SET last_login = ? WHERE id = ?", [
-    new Date().toISOString(),
-    userId,
-  ]);
+export async function updateLastLogin(userId: string): Promise<void> {
+  await supa().from("users").update({ last_login: new Date().toISOString() }).eq("id", userId);
 }
 
 // ── Permissions en ligne ──────────────────────────────────────────────────────

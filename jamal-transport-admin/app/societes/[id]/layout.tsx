@@ -11,7 +11,7 @@ export default async function CompanyLayout({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
   return (

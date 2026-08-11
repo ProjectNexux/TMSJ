@@ -6,9 +6,9 @@ import { StatCard } from "@/components/stat-card";
 
 export const dynamic = "force-dynamic";
 
-export default function VehiclesPage() {
-  const totals = getTotals();
-  const vehicles = getVehicles();
+export default async function VehiclesPage() {
+  const totals = await getTotals();
+  const vehicles = await getVehicles();
   const maintenance = vehicles.filter((vehicle) => vehicle.status === "Maintenance").length;
 
   return (

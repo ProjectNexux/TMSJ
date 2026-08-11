@@ -799,3 +799,27 @@ h3 {
     font-size: 24px;
   }
 }
+
+/* ── Module tournees ─────────────────────────────────────────────────────── */
+.muted-note {
+  font-size: 0.72rem;
+  color: var(--text-muted, #64748b);
+  margin-top: 2px;
+}
+
+.margin-positive {
+  color: #059669;
+  font-weight: 600;
+}
+
+.margin-negative {
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.button.ghost {
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(100, 116, 139, 0.35);
+  padding: 4px 10px;
+}

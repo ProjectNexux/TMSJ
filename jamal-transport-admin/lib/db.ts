@@ -1,39 +1,42 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+/**
+ * lib/db.ts
+ * ═══════════════════════════════════════════════════════════════════════════
+ * Couche base de données — Supabase (Postgres).
+ *
+ * L'app est entièrement server-rendered : ce client n'est instancié que côté
+ * serveur, avec la clé secrète (service role). Les tables ont RLS activé sans
+ * policy anon → seule la clé secrète permet l'accès.
+ *
+ * Variables d'environnement requises (.env.local) :
+ *   NEXT_PUBLIC_SUPABASE_URL   — URL du projet (https://xxx.supabase.co)
+ *   SUPABASE_SECRET_KEY        — clé secrète (sb_secret_...) ou service_role
+ */
 
-type SqlValue = string | number | null;
-type Db = DatabaseSync;
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-let database: Db | undefined;
+let client: SupabaseClient | undefined;
 
-function databasePath() {
-  return process.env.SQLITE_PATH ?? path.join(process.cwd(), "data", "jamal-transport.db");
-}
+export function supa(): SupabaseClient {
+  if (client) return client;
 
-export function getDb() {
-  const dbPath = databasePath();
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  if (!existsSync(dbPath)) {
-    throw new Error(`Base SQLite introuvable: ${dbPath}. Lancez npm run db:init.`);
+  if (!url) throw new Error("NEXT_PUBLIC_SUPABASE_URL manquante dans .env.local");
+  if (!key) {
+    throw new Error(
+      "SUPABASE_SECRET_KEY manquante dans .env.local — copiez la clé secrète depuis le dashboard Supabase (Settings → API keys)."
+    );
   }
 
-  if (!database) {
-    database = new DatabaseSync(dbPath);
-    database.exec("PRAGMA foreign_keys = ON");
-  }
-
-  return database;
+  client = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  return client;
 }
 
-export function all<T>(sql: string, params: SqlValue[] = []) {
-  return getDb().prepare(sql).all(...params) as T[];
-}
-
-export function one<T>(sql: string, params: SqlValue[] = []) {
-  return getDb().prepare(sql).get(...params) as T | undefined;
-}
-
-export function run(sql: string, params: SqlValue[] = []) {
-  return getDb().prepare(sql).run(...params);
+/** Lance une erreur lisible si une requête Supabase échoue. */
+export function unwrap<T>(result: { data: T | null; error: { message: string } | null }, context: string): T {
+  if (result.error) throw new Error(`Supabase [${context}]: ${result.error.message}`);
+  return (result.data ?? []) as T;
 }

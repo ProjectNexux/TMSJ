@@ -4,15 +4,19 @@ import { PageHeader } from "@/components/page-header";
 import { StatusPill } from "@/components/status-pill";
 import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
 import { getAbsences, getEmployees, getPayrollVariables, getSiteOptions, getTotals } from "@/lib/queries";
+import { getDriverActivity } from "@/lib/tournees";
+
+const TOURNEE_PERIOD = "2026-06";
 
 export const dynamic = "force-dynamic";
 
-export default function SocialPage() {
-  const totals = getTotals();
-  const employees = getEmployees(60);
-  const absences = getAbsences();
-  const payroll = getPayrollVariables();
-  const sites = getSiteOptions();
+export default async function SocialPage() {
+  const totals = await getTotals();
+  const employees = await getEmployees(60);
+  const absences = await getAbsences();
+  const payroll = await getPayrollVariables();
+  const sites = await getSiteOptions();
+  const driverActivity = await getDriverActivity(TOURNEE_PERIOD);
 
   return (
     <main className="page">
@@ -164,6 +168,47 @@ export default function SocialPage() {
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-header">
+          <div>
+            <h2>Activite tournees ({TOURNEE_PERIOD})</h2>
+            <p>Jours, heures et km issus du module tournees — base des variables de pre-paie</p>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Chauffeur</th>
+                <th>Site</th>
+                <th>Tournees</th>
+                <th>Km</th>
+                <th>Heures</th>
+                <th>Heures supp. estimees</th>
+              </tr>
+            </thead>
+            <tbody>
+              {driverActivity.length === 0 ? (
+                <tr>
+                  <td colSpan={6}>Aucune tournee affectee sur la periode</td>
+                </tr>
+              ) : (
+                driverActivity.map((activity) => (
+                  <tr key={activity.driver_id}>
+                    <td className="strong-cell">{activity.driver_name}</td>
+                    <td>{activity.site_name}</td>
+                    <td>{formatNumber(activity.tournees)}</td>
+                    <td>{formatNumber(activity.km)}</td>
+                    <td>{formatNumber(activity.hours)}</td>
+                    <td>{formatNumber(activity.overtime_estimate)}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

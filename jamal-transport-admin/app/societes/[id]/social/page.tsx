@@ -21,13 +21,13 @@ export default async function CompanySocialPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const employees = getEmployeesByCompany(id);
-  const absences = getAbsencesByCompany(id);
-  const payroll = getPayrollVariablesByCompany(id);
-  const sites = getSiteOptionsByCompany(id);
+  const employees = await getEmployeesByCompany(id);
+  const absences = await getAbsencesByCompany(id);
+  const payroll = await getPayrollVariablesByCompany(id);
+  const sites = await getSiteOptionsByCompany(id);
 
   return (
     <main className="page">

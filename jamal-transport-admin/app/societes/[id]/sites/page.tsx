@@ -13,9 +13,9 @@ export default async function CompanySitesPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
-  const sites = getSitesByCompany(id);
+  const sites = await getSitesByCompany(id);
 
   const totalRoutes = sites.reduce((sum, s) => sum + (s.monthly_routes ?? 0), 0);
   const totalVehicles = sites.reduce((sum, s) => sum + (s.actual_vehicles ?? 0), 0);

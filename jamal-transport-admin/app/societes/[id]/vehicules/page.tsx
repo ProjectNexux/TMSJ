@@ -13,10 +13,10 @@ export default async function CompanyVehiclesPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const vehicles = getVehiclesByCompany(id);
+  const vehicles = await getVehiclesByCompany(id);
   const maintenance = vehicles.filter((v) => v.status === "Maintenance").length;
   const active = vehicles.filter((v) => v.status === "Actif").length;
   const sitesCovered = new Set(vehicles.map((v) => v.site_name)).size;

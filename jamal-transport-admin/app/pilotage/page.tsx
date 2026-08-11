@@ -8,9 +8,9 @@ import { getSiteOptions, getTasks } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-export default function SteeringPage() {
-  const tasks = getTasks();
-  const sites = getSiteOptions();
+export default async function SteeringPage() {
+  const tasks = await getTasks();
+  const sites = await getSiteOptions();
   const open = tasks.filter((task) => task.status !== "Termine").length;
   const critical = tasks.filter((task) => task.priority === "Critique").length;
   const blocked = tasks.filter((task) => task.status === "Bloque").length;

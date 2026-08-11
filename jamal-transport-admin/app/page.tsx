@@ -6,13 +6,13 @@ import { getCompanies, getDocuments, getLedgerEntries, getSites, getTasks, getTo
 
 export const dynamic = "force-dynamic";
 
-export default function DashboardPage() {
-  const totals = getTotals();
-  const sites = getSites();
-  const companies = getCompanies();
-  const documents = getDocuments(6);
-  const tasks = getTasks(6);
-  const ledger = getLedgerEntries(5);
+export default async function DashboardPage() {
+  const totals = await getTotals();
+  const sites = await getSites();
+  const companies = await getCompanies();
+  const documents = await getDocuments(6);
+  const tasks = await getTasks(6);
+  const ledger = await getLedgerEntries(5);
   const margin = totals.revenue - totals.expenses;
 
   return (

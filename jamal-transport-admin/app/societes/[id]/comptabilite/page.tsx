@@ -19,11 +19,11 @@ export default async function CompanyAccountingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const entries = getLedgerByCompanyFull(id);
-  const sites = getSiteOptionsByCompany(id);
+  const entries = await getLedgerByCompanyFull(id);
+  const sites = await getSiteOptionsByCompany(id);
   const revenues = entries.filter((e) => e.type === "Recette").reduce((s, e) => s + e.amount, 0);
   const expenses = entries.filter((e) => e.type === "Depense").reduce((s, e) => s + e.amount, 0);
   const pending = entries.filter((e) => !["Pret", "Envoye comptable", "Paye"].includes(e.status)).length;

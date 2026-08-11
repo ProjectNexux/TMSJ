@@ -22,14 +22,14 @@ export default async function CompanyDashboardPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const extras = getCompanyExtras(id);
-  const sites = getSitesByCompany(id);
-  const documents = getDocumentsByCompany(id, 5);
-  const ledger = getLedgerByCompany(id, 5);
-  const tasks = getTasksByCompany(id, 5);
+  const extras = await getCompanyExtras(id);
+  const sites = await getSitesByCompany(id);
+  const documents = await getDocumentsByCompany(id, 5);
+  const ledger = await getLedgerByCompany(id, 5);
+  const tasks = await getTasksByCompany(id, 5);
   const solde = company.revenue - company.expenses;
 
   return (

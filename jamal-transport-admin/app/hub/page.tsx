@@ -7,9 +7,9 @@ import { getCompanies, getTotals } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-export default function HubPage() {
-  const totals = getTotals();
-  const companies = getCompanies();
+export default async function HubPage() {
+  const totals = await getTotals();
+  const companies = await getCompanies();
   const margin = totals.revenue - totals.expenses;
 
   return (

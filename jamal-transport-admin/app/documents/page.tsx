@@ -8,10 +8,10 @@ import { getCompanyOptions, getDocuments, getSiteOptions } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-export default function DocumentsPage() {
-  const documents = getDocuments();
-  const companies = getCompanyOptions();
-  const sites = getSiteOptions();
+export default async function DocumentsPage() {
+  const documents = await getDocuments();
+  const companies = await getCompanyOptions();
+  const sites = await getSiteOptions();
   const missing = documents.filter((document) => document.status === "Manquant").length;
   const expiring = documents.filter((document) => document.status === "Expire bientot").length;
   const valid = documents.filter((document) => document.status === "Valide").length;

@@ -17,11 +17,11 @@ export default async function CompanySubcontractingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = getCompanyById(id);
+  const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const contractors = getContractorsByCompany(id);
-  const documents = getDocumentsByCompanyFull(id).filter((d) => d.category === "Sous-traitance");
+  const contractors = await getContractorsByCompany(id);
+  const documents = (await getDocumentsByCompanyFull(id)).filter((d) => d.category === "Sous-traitance");
   const routes = contractors.reduce((sum, c) => sum + c.monthly_routes, 0);
   const vehicles = contractors.reduce((sum, c) => sum + c.vehicles, 0);
   const employees = contractors.reduce((sum, c) => sum + c.employees, 0);

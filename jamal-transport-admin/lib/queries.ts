@@ -1,4 +1,10 @@
-import { all, one } from "@/lib/db";
+/**
+ * lib/queries.ts — lectures métier sur Supabase (Postgres).
+ * Les agrégations sont calculées côté serveur Node à partir de fetchs ciblés :
+ * les volumes restent faibles (centaines de lignes max), la lisibilité prime.
+ */
+
+import { supa, unwrap } from "@/lib/db";
 
 export type Totals = {
   companies: number;
@@ -162,195 +168,117 @@ export type SelectOption = {
   label: string;
 };
 
-export function getTotals() {
-  return one<Totals>(`
-    SELECT
-      (SELECT COUNT(*) FROM companies) AS companies,
-      (SELECT COUNT(*) FROM sites) AS sites,
-      (SELECT COALESCE(SUM(monthly_routes), 0) FROM sites) AS monthly_routes,
-      (SELECT COUNT(*) FROM employees) AS employees,
-      (SELECT COUNT(*) FROM vehicles) AS vehicles,
-      (SELECT COUNT(*) FROM contractors) AS contractors,
-      (SELECT COUNT(*) FROM tasks WHERE status != 'Termine') AS open_tasks,
-      (SELECT COUNT(*) FROM documents WHERE status != 'Valide') AS risky_documents,
-      (SELECT COALESCE(SUM(amount), 0) FROM ledger_entries WHERE type = 'Recette') AS revenue,
-      (SELECT COALESCE(SUM(amount), 0) FROM ledger_entries WHERE type = 'Depense') AS expenses
-  `)!;
+/** Période de référence des métriques de tournées (héritée des données de démo). */
+const METRICS_PERIOD = "2026-06";
+
+/* ── Helpers internes ─────────────────────────────────────────────────────── */
+
+type Rel = { name: string } | null;
+
+function relName(rel: Rel): string {
+  return rel?.name ?? "";
 }
 
-export function getCompanies() {
-  return all<CompanySummary>(`
-    SELECT
-      c.*,
-      (SELECT COUNT(*) FROM sites s WHERE s.company_id = c.id) AS site_count,
-      (SELECT COALESCE(SUM(monthly_routes), 0) FROM sites s WHERE s.company_id = c.id) AS monthly_routes,
-      (SELECT COUNT(*) FROM employees e WHERE e.company_id = c.id) AS employees,
-      (SELECT COUNT(*) FROM vehicles v WHERE v.company_id = c.id) AS vehicles,
-      (SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE l.company_id = c.id AND l.type = 'Recette') AS revenue,
-      (SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE l.company_id = c.id AND l.type = 'Depense') AS expenses
-    FROM companies c
-    ORDER BY c.name
-  `);
+async function count(table: string, filter?: (q: any) => any): Promise<number> {
+  let q = supa().from(table).select("id", { count: "exact", head: true });
+  if (filter) q = filter(q);
+  const { count: n, error } = await q;
+  if (error) throw new Error(`Supabase [count ${table}]: ${error.message}`);
+  return n ?? 0;
 }
 
-export function getSites() {
-  return all<SiteRow>(`
-    SELECT
-      s.*,
-      c.name AS company_name,
-      c.color AS company_color,
-      (SELECT COUNT(*) FROM employees e WHERE e.site_id = s.id) AS actual_employees,
-      (SELECT COUNT(*) FROM vehicles v WHERE v.site_id = s.id) AS actual_vehicles,
-      (SELECT COUNT(*) FROM contractors ct WHERE ct.site_id = s.id) AS contractor_count,
-      rm.completed_routes,
-      rm.incidents,
-      rm.on_time_rate
-    FROM sites s
-    JOIN companies c ON c.id = s.company_id
-    LEFT JOIN route_metrics rm ON rm.site_id = s.id AND rm.contractor_id IS NULL AND rm.period = '2026-06'
-    ORDER BY c.name, s.name
-  `);
+const DOC_STATUS_ORDER: Record<string, number> = {
+  Manquant: 1,
+  "Expire bientot": 2,
+  "A revoir": 3,
+  "A classer": 4,
+};
+
+const TASK_PRIORITY_ORDER: Record<string, number> = {
+  Critique: 1,
+  Haute: 2,
+  Moyenne: 3,
+};
+
+function cmp(a: string | null | undefined, b: string | null | undefined) {
+  return (a ?? "").localeCompare(b ?? "");
 }
 
-export function getEmployees(limit = 80) {
-  return all<EmployeeRow>(`
-    SELECT
-      e.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM employees e
-    JOIN companies c ON c.id = e.company_id
-    JOIN sites s ON s.id = e.site_id
-    ORDER BY s.name, e.last_name, e.first_name
-    LIMIT ?
-  `, [limit]);
+/* ── Vue consolidée ───────────────────────────────────────────────────────── */
+
+export async function getTotals(): Promise<Totals> {
+  const s = supa();
+  const [companies, sites, employees, vehicles, contractors, openTasks, riskyDocs, sitesRoutes, ledger] =
+    await Promise.all([
+      count("companies"),
+      count("sites"),
+      count("employees"),
+      count("vehicles"),
+      count("contractors"),
+      count("tasks", (q) => q.neq("status", "Termine")),
+      count("documents", (q) => q.neq("status", "Valide")),
+      s.from("sites").select("monthly_routes"),
+      s.from("ledger_entries").select("type, amount"),
+    ]);
+
+  const routes = unwrap<{ monthly_routes: number }[]>(sitesRoutes, "sites routes");
+  const entries = unwrap<{ type: string; amount: number }[]>(ledger, "ledger totals");
+
+  return {
+    companies,
+    sites,
+    employees,
+    vehicles,
+    contractors,
+    open_tasks: openTasks,
+    risky_documents: riskyDocs,
+    monthly_routes: routes.reduce((sum, r) => sum + (r.monthly_routes ?? 0), 0),
+    revenue: entries.filter((e) => e.type === "Recette").reduce((sum, e) => sum + e.amount, 0),
+    expenses: entries.filter((e) => e.type === "Depense").reduce((sum, e) => sum + e.amount, 0),
+  };
 }
 
-export function getVehicles(limit = 120) {
-  return all<VehicleRow>(`
-    SELECT
-      v.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM vehicles v
-    JOIN companies c ON c.id = v.company_id
-    JOIN sites s ON s.id = v.site_id
-    ORDER BY s.name, v.plate
-    LIMIT ?
-  `, [limit]);
+async function buildCompanySummaries(companyId?: string): Promise<CompanySummary[]> {
+  const s = supa();
+  let companiesQuery = s.from("companies").select("*").order("name");
+  if (companyId) companiesQuery = companiesQuery.eq("id", companyId);
+
+  const [companiesRes, sitesRes, employeesRes, vehiclesRes, ledgerRes] = await Promise.all([
+    companiesQuery,
+    s.from("sites").select("company_id, monthly_routes"),
+    s.from("employees").select("company_id"),
+    s.from("vehicles").select("company_id"),
+    s.from("ledger_entries").select("company_id, type, amount"),
+  ]);
+
+  const companies = unwrap<any[]>(companiesRes, "companies");
+  const sites = unwrap<{ company_id: string; monthly_routes: number }[]>(sitesRes, "sites");
+  const employees = unwrap<{ company_id: string }[]>(employeesRes, "employees");
+  const vehicles = unwrap<{ company_id: string }[]>(vehiclesRes, "vehicles");
+  const ledger = unwrap<{ company_id: string; type: string; amount: number }[]>(ledgerRes, "ledger");
+
+  return companies.map((c) => {
+    const compSites = sites.filter((x) => x.company_id === c.id);
+    const compLedger = ledger.filter((x) => x.company_id === c.id);
+    return {
+      ...c,
+      site_count: compSites.length,
+      monthly_routes: compSites.reduce((sum, x) => sum + (x.monthly_routes ?? 0), 0),
+      employees: employees.filter((x) => x.company_id === c.id).length,
+      vehicles: vehicles.filter((x) => x.company_id === c.id).length,
+      revenue: compLedger.filter((x) => x.type === "Recette").reduce((sum, x) => sum + x.amount, 0),
+      expenses: compLedger.filter((x) => x.type === "Depense").reduce((sum, x) => sum + x.amount, 0),
+    };
+  });
 }
 
-export function getDocuments(limit = 100) {
-  return all<DocumentRow>(`
-    SELECT
-      d.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM documents d
-    LEFT JOIN companies c ON c.id = d.company_id
-    LEFT JOIN sites s ON s.id = d.site_id
-    ORDER BY
-      CASE d.status
-        WHEN 'Manquant' THEN 1
-        WHEN 'Expire bientot' THEN 2
-        WHEN 'A revoir' THEN 3
-        WHEN 'A classer' THEN 4
-        ELSE 5
-      END,
-      d.due_date
-    LIMIT ?
-  `, [limit]);
+export async function getCompanies(): Promise<CompanySummary[]> {
+  return buildCompanySummaries();
 }
 
-export function getLedgerEntries(limit = 100) {
-  return all<LedgerRow>(`
-    SELECT
-      l.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM ledger_entries l
-    JOIN companies c ON c.id = l.company_id
-    LEFT JOIN sites s ON s.id = l.site_id
-    ORDER BY l.period DESC, l.due_date, l.label
-    LIMIT ?
-  `, [limit]);
-}
-
-export function getTasks(limit = 100) {
-  return all<TaskRow>(`
-    SELECT
-      t.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM tasks t
-    LEFT JOIN companies c ON c.id = t.company_id
-    LEFT JOIN sites s ON s.id = t.site_id
-    ORDER BY
-      CASE t.priority
-        WHEN 'Critique' THEN 1
-        WHEN 'Haute' THEN 2
-        WHEN 'Moyenne' THEN 3
-        ELSE 4
-      END,
-      t.due_date
-    LIMIT ?
-  `, [limit]);
-}
-
-export function getContractors() {
-  return all<ContractorRow>(`
-    SELECT
-      ct.*,
-      s.name AS site_name,
-      c.name AS company_name,
-      rm.completed_routes,
-      rm.incidents,
-      rm.on_time_rate
-    FROM contractors ct
-    JOIN sites s ON s.id = ct.site_id
-    JOIN companies c ON c.id = s.company_id
-    LEFT JOIN route_metrics rm ON rm.contractor_id = ct.id AND rm.period = '2026-06'
-    ORDER BY ct.name
-  `);
-}
-
-export function getAbsences() {
-  return all<AbsenceRow>(`
-    SELECT
-      a.*,
-      e.first_name || ' ' || e.last_name AS employee_name,
-      s.name AS site_name
-    FROM absences a
-    JOIN employees e ON e.id = a.employee_id
-    JOIN sites s ON s.id = e.site_id
-    ORDER BY a.start_date
-  `);
-}
-
-export function getPayrollVariables() {
-  return all<PayrollVariableRow>(`
-    SELECT
-      p.*,
-      e.first_name || ' ' || e.last_name AS employee_name,
-      s.name AS site_name
-    FROM payroll_variables p
-    JOIN employees e ON e.id = p.employee_id
-    JOIN sites s ON s.id = e.site_id
-    ORDER BY p.period DESC, s.name
-  `);
-}
-
-export function getSiteOptions() {
-  return all<SelectOption>(`
-    SELECT s.id, c.name || ' - ' || s.name AS label
-    FROM sites s
-    JOIN companies c ON c.id = s.company_id
-    ORDER BY c.name, s.name
-  `);
-}
-
-export function getCompanyOptions() {
-  return all<SelectOption>("SELECT id, name AS label FROM companies ORDER BY name");
+export async function getCompanyById(id: string): Promise<CompanySummary | undefined> {
+  const rows = await buildCompanySummaries(id);
+  return rows[0];
 }
 
 export type CompanyExtras = {
@@ -359,227 +287,317 @@ export type CompanyExtras = {
   contractors: number;
 };
 
-export function getCompanyById(id: string) {
-  return one<CompanySummary>(`
-    SELECT
-      c.*,
-      (SELECT COUNT(*) FROM sites s WHERE s.company_id = c.id) AS site_count,
-      (SELECT COALESCE(SUM(monthly_routes), 0) FROM sites s WHERE s.company_id = c.id) AS monthly_routes,
-      (SELECT COUNT(*) FROM employees e WHERE e.company_id = c.id) AS employees,
-      (SELECT COUNT(*) FROM vehicles v WHERE v.company_id = c.id) AS vehicles,
-      (SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE l.company_id = c.id AND l.type = 'Recette') AS revenue,
-      (SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE l.company_id = c.id AND l.type = 'Depense') AS expenses
-    FROM companies c
-    WHERE c.id = ?
-  `, [id]);
+export async function getCompanyExtras(companyId: string): Promise<CompanyExtras> {
+  const s = supa();
+  const [openTasks, riskyDocs, sitesRes] = await Promise.all([
+    count("tasks", (q) => q.eq("company_id", companyId).neq("status", "Termine")),
+    count("documents", (q) => q.eq("company_id", companyId).neq("status", "Valide")),
+    s.from("sites").select("id").eq("company_id", companyId),
+  ]);
+  const siteIds = unwrap<{ id: string }[]>(sitesRes, "company sites").map((x) => x.id);
+  const contractors = siteIds.length
+    ? await count("contractors", (q) => q.in("site_id", siteIds))
+    : 0;
+  return { open_tasks: openTasks, risky_documents: riskyDocs, contractors };
 }
 
-export function getCompanyExtras(companyId: string) {
-  return one<CompanyExtras>(`
-    SELECT
-      (SELECT COUNT(*) FROM tasks t WHERE t.company_id = ? AND t.status != 'Termine') AS open_tasks,
-      (SELECT COUNT(*) FROM documents d WHERE d.company_id = ? AND d.status != 'Valide') AS risky_documents,
-      (SELECT COUNT(*) FROM contractors ct JOIN sites s ON s.id = ct.site_id WHERE s.company_id = ?) AS contractors
-  `, [companyId, companyId, companyId])!;
+/* ── Sites ────────────────────────────────────────────────────────────────── */
+
+async function buildSites(companyId?: string): Promise<SiteRow[]> {
+  const s = supa();
+  let sitesQuery = s.from("sites").select("*, companies(name, color)");
+  if (companyId) sitesQuery = sitesQuery.eq("company_id", companyId);
+
+  const [sitesRes, employeesRes, vehiclesRes, contractorsRes, metricsRes] = await Promise.all([
+    sitesQuery,
+    s.from("employees").select("site_id"),
+    s.from("vehicles").select("site_id"),
+    s.from("contractors").select("site_id"),
+    s.from("route_metrics").select("*").eq("period", METRICS_PERIOD).is("contractor_id", null),
+  ]);
+
+  const sites = unwrap<any[]>(sitesRes, "sites");
+  const employees = unwrap<{ site_id: string }[]>(employeesRes, "employees");
+  const vehicles = unwrap<{ site_id: string }[]>(vehiclesRes, "vehicles");
+  const contractors = unwrap<{ site_id: string }[]>(contractorsRes, "contractors");
+  const metrics = unwrap<any[]>(metricsRes, "route_metrics");
+
+  const rows = sites.map((site) => {
+    const metric = metrics.find((m) => m.site_id === site.id);
+    const { companies: rel, ...rest } = site;
+    return {
+      ...rest,
+      company_name: rel?.name ?? "",
+      company_color: rel?.color ?? "#2563eb",
+      actual_employees: employees.filter((x) => x.site_id === site.id).length,
+      actual_vehicles: vehicles.filter((x) => x.site_id === site.id).length,
+      contractor_count: contractors.filter((x) => x.site_id === site.id).length,
+      completed_routes: metric?.completed_routes ?? null,
+      incidents: metric?.incidents ?? null,
+      on_time_rate: metric?.on_time_rate ?? null,
+    } as SiteRow;
+  });
+
+  return rows.sort((a, b) => cmp(a.company_name, b.company_name) || cmp(a.name, b.name));
 }
 
-export function getSitesByCompany(companyId: string) {
-  return all<SiteRow>(`
-    SELECT
-      s.*,
-      c.name AS company_name,
-      c.color AS company_color,
-      (SELECT COUNT(*) FROM employees e WHERE e.site_id = s.id) AS actual_employees,
-      (SELECT COUNT(*) FROM vehicles v WHERE v.site_id = s.id) AS actual_vehicles,
-      (SELECT COUNT(*) FROM contractors ct WHERE ct.site_id = s.id) AS contractor_count,
-      rm.completed_routes,
-      rm.incidents,
-      rm.on_time_rate
-    FROM sites s
-    JOIN companies c ON c.id = s.company_id
-    LEFT JOIN route_metrics rm ON rm.site_id = s.id AND rm.contractor_id IS NULL AND rm.period = '2026-06'
-    WHERE s.company_id = ?
-    ORDER BY s.name
-  `, [companyId]);
+export async function getSites(): Promise<SiteRow[]> {
+  return buildSites();
 }
 
-export function getDocumentsByCompany(companyId: string, limit = 10) {
-  return all<DocumentRow>(`
-    SELECT
-      d.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM documents d
-    LEFT JOIN companies c ON c.id = d.company_id
-    LEFT JOIN sites s ON s.id = d.site_id
-    WHERE d.company_id = ?
-    ORDER BY
-      CASE d.status
-        WHEN 'Manquant' THEN 1
-        WHEN 'Expire bientot' THEN 2
-        WHEN 'A revoir' THEN 3
-        WHEN 'A classer' THEN 4
-        ELSE 5
-      END,
-      d.due_date
-    LIMIT ?
-  `, [companyId, limit]);
+export async function getSitesByCompany(companyId: string): Promise<SiteRow[]> {
+  const rows = await buildSites(companyId);
+  return rows.sort((a, b) => cmp(a.name, b.name));
 }
 
-export function getLedgerByCompany(companyId: string, limit = 8) {
-  return all<LedgerRow>(`
-    SELECT
-      l.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM ledger_entries l
-    JOIN companies c ON c.id = l.company_id
-    LEFT JOIN sites s ON s.id = l.site_id
-    WHERE l.company_id = ?
-    ORDER BY l.period DESC, l.due_date, l.label
-    LIMIT ?
-  `, [companyId, limit]);
+/* ── Salariés ─────────────────────────────────────────────────────────────── */
+
+async function buildEmployees(companyId: string | undefined, limit: number): Promise<EmployeeRow[]> {
+  let q = supa().from("employees").select("*, companies(name), sites(name)");
+  if (companyId) q = q.eq("company_id", companyId);
+  const rows = unwrap<any[]>(await q, "employees");
+
+  return rows
+    .map(({ companies: c, sites: s, ...rest }) => ({
+      ...rest,
+      company_name: relName(c),
+      site_name: relName(s),
+    }))
+    .sort(
+      (a, b) => cmp(a.site_name, b.site_name) || cmp(a.last_name, b.last_name) || cmp(a.first_name, b.first_name)
+    )
+    .slice(0, limit) as EmployeeRow[];
 }
 
-export function getEmployeesByCompany(companyId: string, limit = 200) {
-  return all<EmployeeRow>(`
-    SELECT
-      e.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM employees e
-    JOIN companies c ON c.id = e.company_id
-    JOIN sites s ON s.id = e.site_id
-    WHERE e.company_id = ?
-    ORDER BY s.name, e.last_name, e.first_name
-    LIMIT ?
-  `, [companyId, limit]);
+export async function getEmployees(limit = 80): Promise<EmployeeRow[]> {
+  return buildEmployees(undefined, limit);
 }
 
-export function getVehiclesByCompany(companyId: string, limit = 200) {
-  return all<VehicleRow>(`
-    SELECT
-      v.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM vehicles v
-    JOIN companies c ON c.id = v.company_id
-    JOIN sites s ON s.id = v.site_id
-    WHERE v.company_id = ?
-    ORDER BY s.name, v.plate
-    LIMIT ?
-  `, [companyId, limit]);
+export async function getEmployeesByCompany(companyId: string, limit = 200): Promise<EmployeeRow[]> {
+  return buildEmployees(companyId, limit);
 }
 
-export function getTasksByCompany(companyId: string, limit = 200) {
-  return all<TaskRow>(`
-    SELECT
-      t.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM tasks t
-    LEFT JOIN companies c ON c.id = t.company_id
-    LEFT JOIN sites s ON s.id = t.site_id
-    WHERE t.company_id = ?
-    ORDER BY
-      CASE t.priority
-        WHEN 'Critique' THEN 1
-        WHEN 'Haute' THEN 2
-        WHEN 'Moyenne' THEN 3
-        ELSE 4
-      END,
-      t.due_date
-    LIMIT ?
-  `, [companyId, limit]);
+/* ── Véhicules ────────────────────────────────────────────────────────────── */
+
+async function buildVehicles(companyId: string | undefined, limit: number): Promise<VehicleRow[]> {
+  let q = supa().from("vehicles").select("*, companies(name), sites(name)");
+  if (companyId) q = q.eq("company_id", companyId);
+  const rows = unwrap<any[]>(await q, "vehicles");
+
+  return rows
+    .map(({ companies: c, sites: s, ...rest }) => ({
+      ...rest,
+      company_name: relName(c),
+      site_name: relName(s),
+    }))
+    .sort((a, b) => cmp(a.site_name, b.site_name) || cmp(a.plate, b.plate))
+    .slice(0, limit) as VehicleRow[];
 }
 
-export function getContractorsByCompany(companyId: string) {
-  return all<ContractorRow>(`
-    SELECT
-      ct.*,
-      s.name AS site_name,
-      c.name AS company_name,
-      rm.completed_routes,
-      rm.incidents,
-      rm.on_time_rate
-    FROM contractors ct
-    JOIN sites s ON s.id = ct.site_id
-    JOIN companies c ON c.id = s.company_id
-    LEFT JOIN route_metrics rm ON rm.contractor_id = ct.id AND rm.period = '2026-06'
-    WHERE s.company_id = ?
-    ORDER BY ct.name
-  `, [companyId]);
+export async function getVehicles(limit = 120): Promise<VehicleRow[]> {
+  return buildVehicles(undefined, limit);
 }
 
-export function getAbsencesByCompany(companyId: string) {
-  return all<AbsenceRow>(`
-    SELECT
-      a.*,
-      e.first_name || ' ' || e.last_name AS employee_name,
-      s.name AS site_name
-    FROM absences a
-    JOIN employees e ON e.id = a.employee_id
-    JOIN sites s ON s.id = e.site_id
-    WHERE e.company_id = ?
-    ORDER BY a.start_date
-  `, [companyId]);
+export async function getVehiclesByCompany(companyId: string, limit = 200): Promise<VehicleRow[]> {
+  return buildVehicles(companyId, limit);
 }
 
-export function getPayrollVariablesByCompany(companyId: string) {
-  return all<PayrollVariableRow>(`
-    SELECT
-      p.*,
-      e.first_name || ' ' || e.last_name AS employee_name,
-      s.name AS site_name
-    FROM payroll_variables p
-    JOIN employees e ON e.id = p.employee_id
-    JOIN sites s ON s.id = e.site_id
-    WHERE e.company_id = ?
-    ORDER BY p.period DESC, s.name
-  `, [companyId]);
+/* ── Documents ────────────────────────────────────────────────────────────── */
+
+async function buildDocuments(companyId: string | undefined, limit: number): Promise<DocumentRow[]> {
+  let q = supa().from("documents").select("*, companies(name), sites(name)");
+  if (companyId) q = q.eq("company_id", companyId);
+  const rows = unwrap<any[]>(await q, "documents");
+
+  return rows
+    .map(({ companies: c, sites: s, ...rest }) => ({
+      ...rest,
+      company_name: c?.name ?? null,
+      site_name: s?.name ?? null,
+    }))
+    .sort(
+      (a, b) =>
+        (DOC_STATUS_ORDER[a.status] ?? 5) - (DOC_STATUS_ORDER[b.status] ?? 5) || cmp(a.due_date, b.due_date)
+    )
+    .slice(0, limit) as DocumentRow[];
 }
 
-export function getSiteOptionsByCompany(companyId: string) {
-  return all<SelectOption>(`
-    SELECT s.id, s.name AS label
-    FROM sites s
-    WHERE s.company_id = ?
-    ORDER BY s.name
-  `, [companyId]);
+export async function getDocuments(limit = 100): Promise<DocumentRow[]> {
+  return buildDocuments(undefined, limit);
 }
 
-export function getDocumentsByCompanyFull(companyId: string) {
-  return all<DocumentRow>(`
-    SELECT
-      d.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM documents d
-    LEFT JOIN companies c ON c.id = d.company_id
-    LEFT JOIN sites s ON s.id = d.site_id
-    WHERE d.company_id = ?
-    ORDER BY
-      CASE d.status
-        WHEN 'Manquant' THEN 1
-        WHEN 'Expire bientot' THEN 2
-        WHEN 'A revoir' THEN 3
-        WHEN 'A classer' THEN 4
-        ELSE 5
-      END,
-      d.due_date
-  `, [companyId]);
+export async function getDocumentsByCompany(companyId: string, limit = 10): Promise<DocumentRow[]> {
+  return buildDocuments(companyId, limit);
 }
 
-export function getLedgerByCompanyFull(companyId: string) {
-  return all<LedgerRow>(`
-    SELECT
-      l.*,
-      c.name AS company_name,
-      s.name AS site_name
-    FROM ledger_entries l
-    JOIN companies c ON c.id = l.company_id
-    LEFT JOIN sites s ON s.id = l.site_id
-    WHERE l.company_id = ?
-    ORDER BY l.period DESC, l.due_date, l.label
-  `, [companyId]);
+export async function getDocumentsByCompanyFull(companyId: string): Promise<DocumentRow[]> {
+  return buildDocuments(companyId, Number.MAX_SAFE_INTEGER);
+}
+
+/* ── Comptabilité ─────────────────────────────────────────────────────────── */
+
+async function buildLedger(companyId: string | undefined, limit: number): Promise<LedgerRow[]> {
+  let q = supa().from("ledger_entries").select("*, companies(name), sites(name)");
+  if (companyId) q = q.eq("company_id", companyId);
+  const rows = unwrap<any[]>(await q, "ledger_entries");
+
+  return rows
+    .map(({ companies: c, sites: s, ...rest }) => ({
+      ...rest,
+      company_name: relName(c),
+      site_name: s?.name ?? null,
+    }))
+    .sort((a, b) => cmp(b.period, a.period) || cmp(a.due_date, b.due_date) || cmp(a.label, b.label))
+    .slice(0, limit) as LedgerRow[];
+}
+
+export async function getLedgerEntries(limit = 100): Promise<LedgerRow[]> {
+  return buildLedger(undefined, limit);
+}
+
+export async function getLedgerByCompany(companyId: string, limit = 8): Promise<LedgerRow[]> {
+  return buildLedger(companyId, limit);
+}
+
+export async function getLedgerByCompanyFull(companyId: string): Promise<LedgerRow[]> {
+  return buildLedger(companyId, Number.MAX_SAFE_INTEGER);
+}
+
+/* ── Pilotage / tâches ────────────────────────────────────────────────────── */
+
+async function buildTasks(companyId: string | undefined, limit: number): Promise<TaskRow[]> {
+  let q = supa().from("tasks").select("*, companies(name), sites(name)");
+  if (companyId) q = q.eq("company_id", companyId);
+  const rows = unwrap<any[]>(await q, "tasks");
+
+  return rows
+    .map(({ companies: c, sites: s, ...rest }) => ({
+      ...rest,
+      company_name: c?.name ?? null,
+      site_name: s?.name ?? null,
+    }))
+    .sort(
+      (a, b) =>
+        (TASK_PRIORITY_ORDER[a.priority] ?? 4) - (TASK_PRIORITY_ORDER[b.priority] ?? 4) ||
+        cmp(a.due_date, b.due_date)
+    )
+    .slice(0, limit) as TaskRow[];
+}
+
+export async function getTasks(limit = 100): Promise<TaskRow[]> {
+  return buildTasks(undefined, limit);
+}
+
+export async function getTasksByCompany(companyId: string, limit = 200): Promise<TaskRow[]> {
+  return buildTasks(companyId, limit);
+}
+
+/* ── Sous-traitance ───────────────────────────────────────────────────────── */
+
+async function buildContractors(companyId?: string): Promise<ContractorRow[]> {
+  const s = supa();
+  const [contractorsRes, metricsRes] = await Promise.all([
+    s.from("contractors").select("*, sites(name, company_id, companies(name))"),
+    s.from("route_metrics").select("*").eq("period", METRICS_PERIOD).not("contractor_id", "is", null),
+  ]);
+
+  const contractors = unwrap<any[]>(contractorsRes, "contractors");
+  const metrics = unwrap<any[]>(metricsRes, "route_metrics");
+
+  return contractors
+    .filter((ct) => !companyId || ct.sites?.company_id === companyId)
+    .map(({ sites: siteRel, ...rest }) => {
+      const metric = metrics.find((m) => m.contractor_id === rest.id);
+      return {
+        ...rest,
+        site_name: siteRel?.name ?? "",
+        company_name: siteRel?.companies?.name ?? "",
+        completed_routes: metric?.completed_routes ?? null,
+        incidents: metric?.incidents ?? null,
+        on_time_rate: metric?.on_time_rate ?? null,
+      } as ContractorRow;
+    })
+    .sort((a, b) => cmp(a.name, b.name));
+}
+
+export async function getContractors(): Promise<ContractorRow[]> {
+  return buildContractors();
+}
+
+export async function getContractorsByCompany(companyId: string): Promise<ContractorRow[]> {
+  return buildContractors(companyId);
+}
+
+/* ── Social ───────────────────────────────────────────────────────────────── */
+
+async function buildAbsences(companyId?: string): Promise<AbsenceRow[]> {
+  const rows = unwrap<any[]>(
+    await supa().from("absences").select("*, employees(first_name, last_name, company_id, sites(name))"),
+    "absences"
+  );
+
+  return rows
+    .filter((a) => !companyId || a.employees?.company_id === companyId)
+    .map(({ employees: emp, ...rest }) => ({
+      ...rest,
+      employee_name: emp ? `${emp.first_name} ${emp.last_name}` : "",
+      site_name: emp?.sites?.name ?? "",
+    }))
+    .sort((a, b) => cmp(a.start_date, b.start_date)) as AbsenceRow[];
+}
+
+export async function getAbsences(): Promise<AbsenceRow[]> {
+  return buildAbsences();
+}
+
+export async function getAbsencesByCompany(companyId: string): Promise<AbsenceRow[]> {
+  return buildAbsences(companyId);
+}
+
+async function buildPayrollVariables(companyId?: string): Promise<PayrollVariableRow[]> {
+  const rows = unwrap<any[]>(
+    await supa()
+      .from("payroll_variables")
+      .select("*, employees(first_name, last_name, company_id, sites(name))"),
+    "payroll_variables"
+  );
+
+  return rows
+    .filter((p) => !companyId || p.employees?.company_id === companyId)
+    .map(({ employees: emp, ...rest }) => ({
+      ...rest,
+      employee_name: emp ? `${emp.first_name} ${emp.last_name}` : "",
+      site_name: emp?.sites?.name ?? "",
+    }))
+    .sort((a, b) => cmp(b.period, a.period) || cmp(a.site_name, b.site_name)) as PayrollVariableRow[];
+}
+
+export async function getPayrollVariables(): Promise<PayrollVariableRow[]> {
+  return buildPayrollVariables();
+}
+
+export async function getPayrollVariablesByCompany(companyId: string): Promise<PayrollVariableRow[]> {
+  return buildPayrollVariables(companyId);
+}
+
+/* ── Options de sélection ─────────────────────────────────────────────────── */
+
+export async function getSiteOptions(): Promise<SelectOption[]> {
+  const rows = unwrap<any[]>(await supa().from("sites").select("id, name, companies(name)"), "site options");
+  return rows
+    .map((s) => ({ id: s.id, label: `${s.companies?.name ?? ""} - ${s.name}` }))
+    .sort((a, b) => cmp(a.label, b.label));
+}
+
+export async function getSiteOptionsByCompany(companyId: string): Promise<SelectOption[]> {
+  const rows = unwrap<any[]>(
+    await supa().from("sites").select("id, name").eq("company_id", companyId).order("name"),
+    "site options company"
+  );
+  return rows.map((s) => ({ id: s.id, label: s.name }));
+}
+
+export async function getCompanyOptions(): Promise<SelectOption[]> {
+  const rows = unwrap<any[]>(await supa().from("companies").select("id, name").order("name"), "company options");
+  return rows.map((c) => ({ id: c.id, label: c.name }));
 }

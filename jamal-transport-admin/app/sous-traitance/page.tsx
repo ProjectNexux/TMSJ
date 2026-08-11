@@ -6,9 +6,9 @@ import { getContractors, getDocuments } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-export default function SubcontractingPage() {
-  const contractors = getContractors();
-  const documents = getDocuments().filter((document) => document.category === "Sous-traitance");
+export default async function SubcontractingPage() {
+  const contractors = await getContractors();
+  const documents = (await getDocuments()).filter((document) => document.category === "Sous-traitance");
   const routes = contractors.reduce((sum, contractor) => sum + contractor.monthly_routes, 0);
   const vehicles = contractors.reduce((sum, contractor) => sum + contractor.vehicles, 0);
   const employees = contractors.reduce((sum, contractor) => sum + contractor.employees, 0);

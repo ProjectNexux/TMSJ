@@ -14,6 +14,7 @@ import {
   LayoutDashboard,
   MapPin,
   ReceiptText,
+  Route,
   Truck,
   UsersRound
 } from "lucide-react";
@@ -25,6 +26,7 @@ const navigation = [
   { href: "/sites", label: "Sites", icon: MapPin },
   { href: "/social", label: "Social", icon: UsersRound },
   { href: "/vehicules", label: "Vehicules", icon: Truck },
+  { href: "/tournees", label: "Tournees", icon: Route },
   { href: "/documents", label: "Documents", icon: FileCheck2 },
   { href: "/comptabilite", label: "Comptabilite", icon: ReceiptText },
   { href: "/sous-traitance", label: "Sous-traitance", icon: Handshake },

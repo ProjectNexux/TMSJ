@@ -6,14 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "db:init": "node scripts/init-db.mjs",
-    "db:reset": "node scripts/init-db.mjs --reset",
-    "db:migrate-v2": "node scripts/migrate-v2.mjs",
-    "db:migrate-v3": "node scripts/migrate-v3.mjs",
-    "db:check": "node scripts/check-db.mjs",
     "check": "next lint"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.108.2",
     "lucide-react": "^0.468.0",
     "next": "^15.1.0",
     "react": "^19.0.0",
@@ -28,6 +24,6 @@
     "typescript": "^5.7.2"
   },
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=20.0.0"
   }
 }

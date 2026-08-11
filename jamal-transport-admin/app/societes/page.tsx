@@ -5,9 +5,9 @@ import { getCompanies, getTotals } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-export default function CompaniesPage() {
-  const totals = getTotals();
-  const companies = getCompanies();
+export default async function CompaniesPage() {
+  const totals = await getTotals();
+  const companies = await getCompanies();
 
   return (
     <main className="page">

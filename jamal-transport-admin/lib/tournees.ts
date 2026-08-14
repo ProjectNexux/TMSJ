@@ -11,6 +11,8 @@
  */
 
 import { supa, unwrap } from "@/lib/db";
+import { getWorkspace } from "@/lib/workspace";
+import { nextPeriodStart } from "@/lib/format";
 
 /** Jours ouvrés par mois pour mensualiser les coûts fixes (convention Pikka). */
 export const WORKING_DAYS_PER_MONTH = 22;
@@ -129,6 +131,7 @@ export function computeProfitability(
 /* ── Lectures ─────────────────────────────────────────────────────────────── */
 
 export async function getTournees(companyId?: string): Promise<TourneeRow[]> {
+  const ws = await getWorkspace();
   let q = supa()
     .from("tournees")
     .select(
@@ -138,7 +141,8 @@ export async function getTournees(companyId?: string): Promise<TourneeRow[]> {
        employees(first_name, last_name, monthly_gross_salary, employer_charges_pct),
        vehicles(plate, monthly_cost, cost_per_km),
        contractors(name)`
-    );
+    )
+    .eq("workspace", ws);
   if (companyId) q = q.eq("company_id", companyId);
 
   const rows = unwrap<any[]>(await q, "tournees");
@@ -191,10 +195,12 @@ export type DriverOption = {
 };
 
 export async function getDriverOptions(): Promise<DriverOption[]> {
+  const ws = await getWorkspace();
   const rows = unwrap<any[]>(
     await supa()
       .from("employees")
       .select("id, first_name, last_name, role, site_id, sites(name)")
+      .eq("workspace", ws)
       .eq("status", "Actif")
       .in("role", ["Chauffeur livreur", "Chef d'equipe"]),
     "driver options"
@@ -216,10 +222,12 @@ export type VehicleOption = {
 };
 
 export async function getVehicleOptions(): Promise<VehicleOption[]> {
+  const ws = await getWorkspace();
   const rows = unwrap<any[]>(
     await supa()
       .from("vehicles")
       .select("id, plate, brand, model, site_id, sites(name)")
+      .eq("workspace", ws)
       .eq("status", "Actif"),
     "vehicle options"
   );
@@ -240,6 +248,7 @@ export type DriverActivity = {
   site_name: string;
   period: string;
   tournees: number;
+  days: number;
   km: number;
   hours: number;
   /** Heures au-delà de DAILY_CONTRACT_HOURS par tournée : candidates heures supp. */
@@ -252,18 +261,21 @@ export type DriverActivity = {
  * estimation d'heures supplémentaires alimentent les variables sociales.
  */
 export async function getDriverActivity(period: string, companyId?: string): Promise<DriverActivity[]> {
+  const ws = await getWorkspace();
   let q = supa()
     .from("tournees")
-    .select("driver_id, km_estimated, hours_estimated, status, company_id, employees(first_name, last_name, sites(name))")
+    .select("driver_id, scheduled_date, km_estimated, hours_estimated, status, company_id, employees(first_name, last_name, sites(name))")
+    .eq("workspace", ws)
     .gte("scheduled_date", `${period}-01`)
-    .lte("scheduled_date", `${period}-31`)
-    .neq("status", "Annulee")
+    .lt("scheduled_date", nextPeriodStart(period))
+    .eq("status", "Terminee")
     .not("driver_id", "is", null);
   if (companyId) q = q.eq("company_id", companyId);
 
   const rows = unwrap<any[]>(await q, "driver activity");
 
   const byDriver = new Map<string, DriverActivity>();
+  const daysByDriver = new Map<string, Set<string>>();
   for (const row of rows) {
     const existing = byDriver.get(row.driver_id) ?? {
       driver_id: row.driver_id,
@@ -271,11 +283,16 @@ export async function getDriverActivity(period: string, companyId?: string): Pro
       site_name: row.employees?.sites?.name ?? "",
       period,
       tournees: 0,
+      days: 0,
       km: 0,
       hours: 0,
       overtime_estimate: 0,
     };
     existing.tournees += 1;
+    const days = daysByDriver.get(row.driver_id) ?? new Set<string>();
+    days.add(row.scheduled_date);
+    daysByDriver.set(row.driver_id, days);
+    existing.days = days.size;
     existing.km += row.km_estimated ?? 0;
     existing.hours += row.hours_estimated ?? 0;
     existing.overtime_estimate += Math.max(0, (row.hours_estimated ?? 0) - DAILY_CONTRACT_HOURS);

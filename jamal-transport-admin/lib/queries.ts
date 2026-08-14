@@ -1,10 +1,12 @@
 /**
  * lib/queries.ts — lectures métier sur Supabase (Postgres).
- * Les agrégations sont calculées côté serveur Node à partir de fetchs ciblés :
- * les volumes restent faibles (centaines de lignes max), la lisibilité prime.
+ * Toutes les données d'activité sont filtrées par espace (demo/reel) via
+ * getWorkspace() — seuls les sociétés et les sites sont communs.
  */
 
 import { supa, unwrap } from "@/lib/db";
+import { getWorkspace } from "@/lib/workspace";
+import { currentPeriod } from "@/lib/format";
 
 export type Totals = {
   companies: number;
@@ -168,19 +170,16 @@ export type SelectOption = {
   label: string;
 };
 
-/** Période de référence des métriques de tournées (héritée des données de démo). */
-const METRICS_PERIOD = "2026-06";
+/** Période de référence des métriques : mois courant (heure de Paris). */
+function metricsPeriod() {
+  return currentPeriod();
+}
 
 /* ── Helpers internes ─────────────────────────────────────────────────────── */
 
-type Rel = { name: string } | null;
-
-function relName(rel: Rel): string {
-  return rel?.name ?? "";
-}
-
-async function count(table: string, filter?: (q: any) => any): Promise<number> {
+async function count(table: string, ws: string | null, filter?: (q: any) => any): Promise<number> {
   let q = supa().from(table).select("id", { count: "exact", head: true });
+  if (ws) q = q.eq("workspace", ws);
   if (filter) q = filter(q);
   const { count: n, error } = await q;
   if (error) throw new Error(`Supabase [count ${table}]: ${error.message}`);
@@ -208,17 +207,18 @@ function cmp(a: string | null | undefined, b: string | null | undefined) {
 
 export async function getTotals(): Promise<Totals> {
   const s = supa();
+  const ws = await getWorkspace();
   const [companies, sites, employees, vehicles, contractors, openTasks, riskyDocs, sitesRoutes, ledger] =
     await Promise.all([
-      count("companies"),
-      count("sites"),
-      count("employees"),
-      count("vehicles"),
-      count("contractors"),
-      count("tasks", (q) => q.neq("status", "Termine")),
-      count("documents", (q) => q.neq("status", "Valide")),
-      s.from("sites").select("monthly_routes"),
-      s.from("ledger_entries").select("type, amount"),
+      count("companies", null),
+      count("sites", ws),
+      count("employees", ws),
+      count("vehicles", ws),
+      count("contractors", ws),
+      count("tasks", ws, (q) => q.neq("status", "Termine")),
+      count("documents", ws, (q) => q.neq("status", "Valide")),
+      s.from("sites").select("monthly_routes").eq("workspace", ws),
+      s.from("ledger_entries").select("type, amount").eq("workspace", ws),
     ]);
 
   const routes = unwrap<{ monthly_routes: number }[]>(sitesRoutes, "sites routes");
@@ -240,15 +240,16 @@ export async function getTotals(): Promise<Totals> {
 
 async function buildCompanySummaries(companyId?: string): Promise<CompanySummary[]> {
   const s = supa();
+  const ws = await getWorkspace();
   let companiesQuery = s.from("companies").select("*").order("name");
   if (companyId) companiesQuery = companiesQuery.eq("id", companyId);
 
   const [companiesRes, sitesRes, employeesRes, vehiclesRes, ledgerRes] = await Promise.all([
     companiesQuery,
-    s.from("sites").select("company_id, monthly_routes"),
-    s.from("employees").select("company_id"),
-    s.from("vehicles").select("company_id"),
-    s.from("ledger_entries").select("company_id, type, amount"),
+    s.from("sites").select("company_id, monthly_routes").eq("workspace", ws),
+    s.from("employees").select("company_id").eq("workspace", ws),
+    s.from("vehicles").select("company_id").eq("workspace", ws),
+    s.from("ledger_entries").select("company_id, type, amount").eq("workspace", ws),
   ]);
 
   const companies = unwrap<any[]>(companiesRes, "companies");
@@ -289,14 +290,15 @@ export type CompanyExtras = {
 
 export async function getCompanyExtras(companyId: string): Promise<CompanyExtras> {
   const s = supa();
+  const ws = await getWorkspace();
   const [openTasks, riskyDocs, sitesRes] = await Promise.all([
-    count("tasks", (q) => q.eq("company_id", companyId).neq("status", "Termine")),
-    count("documents", (q) => q.eq("company_id", companyId).neq("status", "Valide")),
-    s.from("sites").select("id").eq("company_id", companyId),
+    count("tasks", ws, (q) => q.eq("company_id", companyId).neq("status", "Termine")),
+    count("documents", ws, (q) => q.eq("company_id", companyId).neq("status", "Valide")),
+    s.from("sites").select("id").eq("company_id", companyId).eq("workspace", ws),
   ]);
   const siteIds = unwrap<{ id: string }[]>(sitesRes, "company sites").map((x) => x.id);
   const contractors = siteIds.length
-    ? await count("contractors", (q) => q.in("site_id", siteIds))
+    ? await count("contractors", ws, (q) => q.in("site_id", siteIds))
     : 0;
   return { open_tasks: openTasks, risky_documents: riskyDocs, contractors };
 }
@@ -305,15 +307,16 @@ export async function getCompanyExtras(companyId: string): Promise<CompanyExtras
 
 async function buildSites(companyId?: string): Promise<SiteRow[]> {
   const s = supa();
-  let sitesQuery = s.from("sites").select("*, companies(name, color)");
+  const ws = await getWorkspace();
+  let sitesQuery = s.from("sites").select("*, companies(name, color)").eq("workspace", ws);
   if (companyId) sitesQuery = sitesQuery.eq("company_id", companyId);
 
   const [sitesRes, employeesRes, vehiclesRes, contractorsRes, metricsRes] = await Promise.all([
     sitesQuery,
-    s.from("employees").select("site_id"),
-    s.from("vehicles").select("site_id"),
-    s.from("contractors").select("site_id"),
-    s.from("route_metrics").select("*").eq("period", METRICS_PERIOD).is("contractor_id", null),
+    s.from("employees").select("site_id").eq("workspace", ws),
+    s.from("vehicles").select("site_id").eq("workspace", ws),
+    s.from("contractors").select("site_id").eq("workspace", ws),
+    s.from("route_metrics").select("*").eq("workspace", ws).eq("period", metricsPeriod()).is("contractor_id", null),
   ]);
 
   const sites = unwrap<any[]>(sitesRes, "sites");
@@ -353,15 +356,16 @@ export async function getSitesByCompany(companyId: string): Promise<SiteRow[]> {
 /* ── Salariés ─────────────────────────────────────────────────────────────── */
 
 async function buildEmployees(companyId: string | undefined, limit: number): Promise<EmployeeRow[]> {
-  let q = supa().from("employees").select("*, companies(name), sites(name)");
+  const ws = await getWorkspace();
+  let q = supa().from("employees").select("*, companies(name), sites(name)").eq("workspace", ws);
   if (companyId) q = q.eq("company_id", companyId);
   const rows = unwrap<any[]>(await q, "employees");
 
   return rows
     .map(({ companies: c, sites: s, ...rest }) => ({
       ...rest,
-      company_name: relName(c),
-      site_name: relName(s),
+      company_name: c?.name ?? "",
+      site_name: s?.name ?? "",
     }))
     .sort(
       (a, b) => cmp(a.site_name, b.site_name) || cmp(a.last_name, b.last_name) || cmp(a.first_name, b.first_name)
@@ -380,15 +384,16 @@ export async function getEmployeesByCompany(companyId: string, limit = 200): Pro
 /* ── Véhicules ────────────────────────────────────────────────────────────── */
 
 async function buildVehicles(companyId: string | undefined, limit: number): Promise<VehicleRow[]> {
-  let q = supa().from("vehicles").select("*, companies(name), sites(name)");
+  const ws = await getWorkspace();
+  let q = supa().from("vehicles").select("*, companies(name), sites(name)").eq("workspace", ws);
   if (companyId) q = q.eq("company_id", companyId);
   const rows = unwrap<any[]>(await q, "vehicles");
 
   return rows
     .map(({ companies: c, sites: s, ...rest }) => ({
       ...rest,
-      company_name: relName(c),
-      site_name: relName(s),
+      company_name: c?.name ?? "",
+      site_name: s?.name ?? "",
     }))
     .sort((a, b) => cmp(a.site_name, b.site_name) || cmp(a.plate, b.plate))
     .slice(0, limit) as VehicleRow[];
@@ -405,7 +410,8 @@ export async function getVehiclesByCompany(companyId: string, limit = 200): Prom
 /* ── Documents ────────────────────────────────────────────────────────────── */
 
 async function buildDocuments(companyId: string | undefined, limit: number): Promise<DocumentRow[]> {
-  let q = supa().from("documents").select("*, companies(name), sites(name)");
+  const ws = await getWorkspace();
+  let q = supa().from("documents").select("*, companies(name), sites(name)").eq("workspace", ws);
   if (companyId) q = q.eq("company_id", companyId);
   const rows = unwrap<any[]>(await q, "documents");
 
@@ -437,14 +443,15 @@ export async function getDocumentsByCompanyFull(companyId: string): Promise<Docu
 /* ── Comptabilité ─────────────────────────────────────────────────────────── */
 
 async function buildLedger(companyId: string | undefined, limit: number): Promise<LedgerRow[]> {
-  let q = supa().from("ledger_entries").select("*, companies(name), sites(name)");
+  const ws = await getWorkspace();
+  let q = supa().from("ledger_entries").select("*, companies(name), sites(name)").eq("workspace", ws);
   if (companyId) q = q.eq("company_id", companyId);
   const rows = unwrap<any[]>(await q, "ledger_entries");
 
   return rows
     .map(({ companies: c, sites: s, ...rest }) => ({
       ...rest,
-      company_name: relName(c),
+      company_name: c?.name ?? "",
       site_name: s?.name ?? null,
     }))
     .sort((a, b) => cmp(b.period, a.period) || cmp(a.due_date, b.due_date) || cmp(a.label, b.label))
@@ -466,7 +473,8 @@ export async function getLedgerByCompanyFull(companyId: string): Promise<LedgerR
 /* ── Pilotage / tâches ────────────────────────────────────────────────────── */
 
 async function buildTasks(companyId: string | undefined, limit: number): Promise<TaskRow[]> {
-  let q = supa().from("tasks").select("*, companies(name), sites(name)");
+  const ws = await getWorkspace();
+  let q = supa().from("tasks").select("*, companies(name), sites(name)").eq("workspace", ws);
   if (companyId) q = q.eq("company_id", companyId);
   const rows = unwrap<any[]>(await q, "tasks");
 
@@ -496,9 +504,10 @@ export async function getTasksByCompany(companyId: string, limit = 200): Promise
 
 async function buildContractors(companyId?: string): Promise<ContractorRow[]> {
   const s = supa();
+  const ws = await getWorkspace();
   const [contractorsRes, metricsRes] = await Promise.all([
-    s.from("contractors").select("*, sites(name, company_id, companies(name))"),
-    s.from("route_metrics").select("*").eq("period", METRICS_PERIOD).not("contractor_id", "is", null),
+    s.from("contractors").select("*, sites(name, company_id, companies(name))").eq("workspace", ws),
+    s.from("route_metrics").select("*").eq("workspace", ws).eq("period", metricsPeriod()).not("contractor_id", "is", null),
   ]);
 
   const contractors = unwrap<any[]>(contractorsRes, "contractors");
@@ -531,8 +540,12 @@ export async function getContractorsByCompany(companyId: string): Promise<Contra
 /* ── Social ───────────────────────────────────────────────────────────────── */
 
 async function buildAbsences(companyId?: string): Promise<AbsenceRow[]> {
+  const ws = await getWorkspace();
   const rows = unwrap<any[]>(
-    await supa().from("absences").select("*, employees(first_name, last_name, company_id, sites(name))"),
+    await supa()
+      .from("absences")
+      .select("*, employees(first_name, last_name, company_id, sites(name))")
+      .eq("workspace", ws),
     "absences"
   );
 
@@ -555,10 +568,12 @@ export async function getAbsencesByCompany(companyId: string): Promise<AbsenceRo
 }
 
 async function buildPayrollVariables(companyId?: string): Promise<PayrollVariableRow[]> {
+  const ws = await getWorkspace();
   const rows = unwrap<any[]>(
     await supa()
       .from("payroll_variables")
-      .select("*, employees(first_name, last_name, company_id, sites(name))"),
+      .select("*, employees(first_name, last_name, company_id, sites(name))")
+      .eq("workspace", ws),
     "payroll_variables"
   );
 
@@ -583,15 +598,20 @@ export async function getPayrollVariablesByCompany(companyId: string): Promise<P
 /* ── Options de sélection ─────────────────────────────────────────────────── */
 
 export async function getSiteOptions(): Promise<SelectOption[]> {
-  const rows = unwrap<any[]>(await supa().from("sites").select("id, name, companies(name)"), "site options");
+  const ws = await getWorkspace();
+  const rows = unwrap<any[]>(
+    await supa().from("sites").select("id, name, companies(name)").eq("workspace", ws),
+    "site options"
+  );
   return rows
     .map((s) => ({ id: s.id, label: `${s.companies?.name ?? ""} - ${s.name}` }))
     .sort((a, b) => cmp(a.label, b.label));
 }
 
 export async function getSiteOptionsByCompany(companyId: string): Promise<SelectOption[]> {
+  const ws = await getWorkspace();
   const rows = unwrap<any[]>(
-    await supa().from("sites").select("id, name").eq("company_id", companyId).order("name"),
+    await supa().from("sites").select("id, name").eq("company_id", companyId).eq("workspace", ws).order("name"),
     "site options company"
   );
   return rows.map((s) => ({ id: s.id, label: s.name }));

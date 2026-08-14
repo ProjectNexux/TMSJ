@@ -4,7 +4,7 @@ import { createLedgerEntry } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { StatusPill } from "@/components/status-pill";
-import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
+import { formatCurrency, formatDate, formatNumber, currentPeriod } from "@/lib/format";
 import {
   getCompanyById,
   getLedgerByCompanyFull,
@@ -77,7 +77,7 @@ export default async function CompanyAccountingPage({
             </div>
             <div className="field">
               <label htmlFor="period">Periode</label>
-              <input id="period" name="period" defaultValue="2026-06" required />
+              <input id="period" name="period" defaultValue={currentPeriod()} required />
             </div>
             <div className="field">
               <label htmlFor="site_id">Site</label>

@@ -1,9 +1,10 @@
-import { Plus } from "lucide-react";
+import Link from "next/link";
+import { FileDown, Plus } from "lucide-react";
 import { createLedgerEntry } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { StatusPill } from "@/components/status-pill";
-import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
+import { formatCurrency, formatDate, formatNumber, currentPeriod } from "@/lib/format";
 import { getCompanyOptions, getLedgerEntries, getSiteOptions, getTotals } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,12 @@ export default async function AccountingPage() {
 
   return (
     <main className="page">
-      <PageHeader eyebrow="Comptabilite" title="Pieces et flux" />
+      <PageHeader eyebrow="Comptabilite" title="Pieces et flux">
+        <Link href="/comptabilite/cloture" className="button">
+          <FileDown size={16} aria-hidden="true" />
+          Cloture mensuelle
+        </Link>
+      </PageHeader>
 
       <section className="stat-grid">
         <StatCard label="Recettes" value={formatCurrency(totals.revenue)} tone="green" />
@@ -61,7 +67,7 @@ export default async function AccountingPage() {
             </div>
             <div className="field">
               <label htmlFor="period">Periode</label>
-              <input id="period" name="period" defaultValue="2026-06" required />
+              <input id="period" name="period" defaultValue={currentPeriod()} required />
             </div>
             <div className="field">
               <label htmlFor="company_id">Societe</label>

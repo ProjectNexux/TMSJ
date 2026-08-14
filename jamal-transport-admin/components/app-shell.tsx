@@ -4,7 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  AlarmClock,
+  BadgeCheck,
+  BellRing,
   Building2,
+  CalendarDays,
   Check,
   ChevronDown,
   ClipboardList,
@@ -12,9 +16,18 @@ import {
   Globe2,
   Handshake,
   LayoutDashboard,
+  Contact,
+  LogOut,
+  PackageCheck,
   MapPin,
+  FileSpreadsheet,
   ReceiptText,
   Route,
+  Search,
+  ShieldCheck,
+  Tags,
+  TrendingUp,
+  Wallet,
   Truck,
   UsersRound
 } from "lucide-react";
@@ -26,11 +39,22 @@ const navigation = [
   { href: "/sites", label: "Sites", icon: MapPin },
   { href: "/social", label: "Social", icon: UsersRound },
   { href: "/vehicules", label: "Vehicules", icon: Truck },
+  { href: "/planning", label: "Planning", icon: CalendarDays },
   { href: "/tournees", label: "Tournees", icon: Route },
+  { href: "/missions", label: "Missions", icon: PackageCheck },
+  { href: "/clients", label: "Clients", icon: Contact },
+  { href: "/tarifs", label: "Tarifs", icon: Tags },
   { href: "/documents", label: "Documents", icon: FileCheck2 },
+  { href: "/facturation", label: "Facturation", icon: FileSpreadsheet },
+  { href: "/tresorerie", label: "Tresorerie", icon: Wallet },
+  { href: "/rentabilite", label: "Rentabilite", icon: TrendingUp },
+  { href: "/recouvrement", label: "Recouvrement", icon: AlarmClock },
   { href: "/comptabilite", label: "Comptabilite", icon: ReceiptText },
   { href: "/sous-traitance", label: "Sous-traitance", icon: Handshake },
-  { href: "/pilotage", label: "Pilotage", icon: ClipboardList }
+  { href: "/pilotage", label: "Pilotage", icon: ClipboardList },
+  { href: "/conformite", label: "Conformite", icon: BadgeCheck },
+  { href: "/notifications", label: "Notifications", icon: BellRing },
+  { href: "/audit", label: "Journal d'audit", icon: ShieldCheck }
 ];
 
 const companyOptions = [
@@ -40,12 +64,14 @@ const companyOptions = [
   { id: "vecta-express", label: "Vecta Express", detail: "Antibes et Castres", color: "#ea580c", sites: "2 sites", scope: "PACA et Occitanie" }
 ];
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, userName }: { children: ReactNode; userName?: string | null }) {
   const pathname = usePathname();
   const [companyMenuOpen, setCompanyMenuOpen] = useState(false);
   const [selectedCompanyId, setSelectedCompanyId] = useState("all");
   const companyMenuRef = useRef<HTMLDivElement>(null);
   const selectedCompany = companyOptions.find((company) => company.id === selectedCompanyId) ?? companyOptions[0];
+  const isBareLayout =
+    pathname === "/login" || pathname.startsWith("/chauffeur") || pathname.startsWith("/suivi");
 
   useEffect(() => {
     const savedCompanyId = window.localStorage.getItem("jamal-selected-company");
@@ -71,6 +97,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     setSelectedCompanyId(companyId);
     window.localStorage.setItem("jamal-selected-company", companyId);
     setCompanyMenuOpen(false);
+  }
+
+  if (isBareLayout) {
+    return <>{children}</>;
   }
 
   return (
@@ -138,7 +168,19 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>{selectedCompany.sites}</span>
             <span>{selectedCompany.scope}</span>
           </div>
-          <span className="topbar-badge">Transport &lt; 3,5T</span>
+          <form action="/recherche" method="get" className="topbar-search">
+            <Search size={15} aria-hidden="true" />
+            <input name="q" placeholder="Rechercher…" aria-label="Recherche globale" />
+          </form>
+          <div className="topbar-right">
+            {userName ? <span className="topbar-user">{userName}</span> : null}
+            <span className="topbar-badge">Transport &lt; 3,5T</span>
+            <form action="/login/signout" method="post">
+              <button className="logout-button" type="submit" title="Se deconnecter">
+                <LogOut size={16} aria-hidden="true" />
+              </button>
+            </form>
+          </div>
         </header>
         {children}
       </div>

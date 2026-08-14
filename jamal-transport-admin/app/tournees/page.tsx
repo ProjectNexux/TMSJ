@@ -5,6 +5,7 @@ import { StatCard } from "@/components/stat-card";
 import { StatusPill } from "@/components/status-pill";
 import { formatCurrency, formatDate, formatNumber, pct } from "@/lib/format";
 import { getSiteOptions } from "@/lib/queries";
+import { getClientOptions } from "@/lib/missions";
 import { getDriverOptions, getTournees, getVehicleOptions, totalsOf } from "@/lib/tournees";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,7 @@ export default async function TourneesPage() {
   const drivers = await getDriverOptions();
   const vehicles = await getVehicleOptions();
   const sites = await getSiteOptions();
+  const clientOptions = await getClientOptions();
   const totals = totalsOf(tournees);
 
   return (
@@ -47,6 +49,7 @@ export default async function TourneesPage() {
           <div className="field">
             <label htmlFor="site_id">Site</label>
             <select id="site_id" name="site_id" required>
+              {sites.length === 0 ? <option value="">Crée d'abord un site</option> : null}
               {sites.map((site) => (
                 <option key={site.id} value={site.id}>
                   {site.label}
@@ -77,6 +80,15 @@ export default async function TourneesPage() {
                 <option key={vehicle.id} value={vehicle.id}>
                   {vehicle.label}
                 </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="client_id">Client (pour facturation)</label>
+            <select id="client_id" name="client_id" defaultValue="">
+              <option value="">Aucun</option>
+              {clientOptions.map((c) => (
+                <option key={c.id} value={c.id}>{c.label}</option>
               ))}
             </select>
           </div>
@@ -152,7 +164,9 @@ export default async function TourneesPage() {
                   <td>{formatCurrency(tournee.profitability.total_cost)}</td>
                   <td className={tournee.profitability.margin >= 0 ? "margin-positive" : "margin-negative"}>
                     {formatCurrency(tournee.profitability.margin)}
-                    <div className="muted-note">{pct(tournee.profitability.margin_pct)}</div>
+                    <div className="muted-note">
+                      {tournee.profitability.revenue > 0 ? pct(tournee.profitability.margin_pct) : "aucun tarif saisi"}
+                    </div>
                   </td>
                   <td>
                     <StatusPill value={tournee.status} />

@@ -1,12 +1,11 @@
-import { Plus } from "lucide-react";
+import Link from "next/link";
+import { Calculator, FolderOpen, KeyRound, Plus } from "lucide-react";
 import { createEmployee } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatusPill } from "@/components/status-pill";
-import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
+import { currentPeriod, formatCurrency, formatDate, formatNumber } from "@/lib/format";
 import { getAbsences, getEmployees, getPayrollVariables, getSiteOptions, getTotals } from "@/lib/queries";
 import { getDriverActivity } from "@/lib/tournees";
-
-const TOURNEE_PERIOD = "2026-06";
 
 export const dynamic = "force-dynamic";
 
@@ -16,11 +15,26 @@ export default async function SocialPage() {
   const absences = await getAbsences();
   const payroll = await getPayrollVariables();
   const sites = await getSiteOptions();
-  const driverActivity = await getDriverActivity(TOURNEE_PERIOD);
+  const period = currentPeriod();
+  const driverActivity = await getDriverActivity(period);
 
   return (
     <main className="page">
       <PageHeader eyebrow="RH & social" title="Personnel" />
+      <p>
+        <Link href="/social/pre-paie" className="button">
+          <Calculator size={16} aria-hidden="true" />
+          Pré-paie du mois
+        </Link>{" "}
+        <Link href="/social/dossiers" className="button secondary">
+          <FolderOpen size={16} aria-hidden="true" />
+          Dossiers salariés
+        </Link>{" "}
+        <Link href="/social/comptes" className="button secondary">
+          <KeyRound size={16} aria-hidden="true" />
+          Comptes chauffeurs
+        </Link>
+      </p>
 
       <section className="stat-grid">
         <StatCardLite label="Effectif total" value={formatNumber(totals.employees)} />
@@ -68,6 +82,7 @@ export default async function SocialPage() {
             <div className="field">
               <label htmlFor="site_id">Site</label>
               <select id="site_id" name="site_id" required>
+                {sites.length === 0 ? <option value="">Crée d'abord un site</option> : null}
                 {sites.map((site) => (
                   <option key={site.id} value={site.id}>
                     {site.label}
@@ -176,7 +191,7 @@ export default async function SocialPage() {
       <section className="panel">
         <div className="panel-header">
           <div>
-            <h2>Activite tournees ({TOURNEE_PERIOD})</h2>
+            <h2>Activite tournees ({period})</h2>
             <p>Jours, heures et km issus du module tournees — base des variables de pre-paie</p>
           </div>
         </div>

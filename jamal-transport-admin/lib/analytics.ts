@@ -21,8 +21,19 @@
  */
 
 import { supa, unwrap } from "@/lib/db";
-import { getWorkspace } from "@/lib/workspace";
-import { computeProfitability } from "@/lib/tournees";
+import { scopedSupa } from "@/lib/scope";
+import { getScope, getWorkspace } from "@/lib/workspace";
+import { getTourneeStats, scopeRpcParams, sumStats, type TourneeStatRow } from "@/lib/queries";
+import { monthsBefore, todayParis } from "@/lib/format";
+
+/**
+ * Agrégation EN SQL (`tournee_stats`, vue `tournee_profit_v` — jumeau des
+ * formules de lib/tournees.ts) : l'analyse ne charge aucune ligne de tournée,
+ * elle reste juste quel que soit le volume (Supabase tronque à 1 000 lignes).
+ * Les alertes de marge viennent de `tournee_margin_alerts`, bornées aux
+ * ALERT_LIMIT pires tournées.
+ */
+const ALERT_LIMIT = 200;
 
 export type AnalyticsAxis = "client" | "vehicle" | "driver" | "company";
 
@@ -67,6 +78,11 @@ export type MarginAlert = {
   main_cost_label: string;
   main_cost_amount: number;
   level: "danger" | "warning";
+  /**
+   * Tournée en propre sans chauffeur : le coût chauffeur n'est pas compté,
+   * la marge affichée est donc trompeuse (trop belle).
+   */
+  no_driver: boolean;
 };
 
 export type AnalyticsTotals = {
@@ -104,17 +120,10 @@ export type AnalyticsData = {
   /** Tournées terminées sans client rattaché : CA non facturable. */
   unbilled_tournees: number;
   unbilled_revenue: number;
+  /** Nombre d'alertes retenues (les pires) — `alerts_truncated` si d'autres existent. */
+  alerts_truncated: boolean;
   thresholds: { company_id: string; company_name: string; margin_alert_pct: number }[];
 };
-
-const SELECT = `id, reference, name, scheduled_date, status, company_id, client_id, driver_id, vehicle_id, contractor_id,
-  km_estimated, hours_estimated, revenue_flat, revenue_km_rate, surcharge_fuel, other_revenue,
-  toll_cost, driver_cost_override, vehicle_cost_override, subcontractor_cost, misc_cost,
-  companies(name, margin_alert_pct),
-  clients(name),
-  employees(first_name, last_name, monthly_gross_salary, employer_charges_pct),
-  vehicles(plate, brand, model, monthly_cost, cost_per_km),
-  contractors(name)`;
 
 function emptyTotals(): AnalyticsTotals {
   return {
@@ -164,171 +173,166 @@ function finishRows(buckets: Map<string, Bucket>, totalRevenue: number): Analyti
 }
 
 /**
- * Analyse de rentabilité sur une fenêtre de dates (bornes incluses, yyyy-mm-dd).
- * `companyId` restreint à une société du groupe.
+ * Analyse de rentabilité sur une fenêtre de dates (bornes incluses, yyyy-mm-dd,
+ * 12 mois glissants maximum). `companyId` restreint à une société du groupe.
  */
 export async function getAnalytics(from: string, to: string, companyId?: string): Promise<AnalyticsData> {
   const ws = await getWorkspace();
-  const s = supa();
+  const s = (await scopedSupa());
+  // Fenêtre bornée à 12 mois : au-delà, c'est un export, pas un écran.
+  const floor = monthsBefore(todayParis(), 12);
+  if (from < floor) from = floor;
+  const rpcScope = await scopeRpcParams();
+  const keep = (r: { company_id: string }) => !companyId || r.company_id === companyId;
 
-  // Ordre déterministe : le seuil et le libellé d'un regroupement ne doivent pas
-  // dépendre de l'ordre de retour de Postgres, qui n'est pas garanti.
-  let q = s
-    .from("tournees")
-    .select(SELECT)
-    .eq("workspace", ws)
-    .gte("scheduled_date", from)
-    .lte("scheduled_date", to)
-    .order("scheduled_date", { ascending: true })
-    .order("id", { ascending: true });
-  if (companyId) q = q.eq("company_id", companyId);
-
-  const [tourneesRes, companiesRes] = await Promise.all([
-    q,
-    s.from("companies").select("id, name, margin_alert_pct"),
-  ]);
-  const rows = unwrap<any[]>(tourneesRes, "analytics tournees");
+  const [bySite, byClientRows, byDriverRows, byVehicleRows, alertsRes, companiesRes, clientsRes, employeesRes, vehiclesRes, contractorsRes] =
+    await Promise.all([
+      getTourneeStats(from, to),
+      getTourneeStats(from, to, "client"),
+      getTourneeStats(from, to, "driver"),
+      getTourneeStats(from, to, "vehicle"),
+      supa().rpc("tournee_margin_alerts", {
+        ws,
+        p_from: from,
+        p_to: to,
+        p_company: companyId ?? rpcScope.p_company,
+        p_site: rpcScope.p_site,
+        p_limit: ALERT_LIMIT + 1,
+      }),
+      s.from("companies").select("id, name, margin_alert_pct"),
+      s.from("clients").select("id, name").eq("workspace", ws).limit(500),
+      s.from("employees").select("id, first_name, last_name").eq("workspace", ws).limit(500),
+      s.from("vehicles").select("id, plate, brand, model").eq("workspace", ws).limit(500),
+      s.from("contractors").select("id, name").eq("workspace", ws).limit(500),
+    ]);
+  const alertRows = unwrap<any[]>(alertsRes, "tournee_margin_alerts");
   const companies = unwrap<any[]>(companiesRes, "companies");
+  const clientName = new Map<string, string>(unwrap<any[]>(clientsRes, "clients").map((c) => [c.id, c.name]));
+  const driverName = new Map<string, string>(
+    unwrap<any[]>(employeesRes, "employees").map((e) => [e.id, `${e.first_name} ${e.last_name}`])
+  );
+  const vehicleOf = new Map<string, { plate: string; brand: string | null; model: string | null }>(
+    unwrap<any[]>(vehiclesRes, "vehicles").map((v) => [v.id, { plate: v.plate, brand: v.brand ?? null, model: v.model ?? null }])
+  );
+  const contractorName = new Map<string, string>(unwrap<any[]>(contractorsRes, "contractors").map((c) => [c.id, c.name]));
 
+  const companyName = new Map<string, string>();
   const thresholdOf = new Map<string, number>();
-  for (const c of companies) thresholdOf.set(c.id, c.margin_alert_pct ?? 8);
+  for (const c of companies) {
+    companyName.set(c.id, c.name);
+    thresholdOf.set(c.id, c.margin_alert_pct ?? 8);
+  }
 
-  const totals = emptyTotals();
-  const byClient = new Map<string, Bucket>();
-  const byVehicle = new Map<string, Bucket>();
-  const byDriver = new Map<string, Bucket>();
-  const byCompany = new Map<string, Bucket>();
+  // ── Totaux et évolution mensuelle (tournées terminées) ─────────────────────
+  const all = sumStats(bySite, keep);
+  const totals: AnalyticsTotals = {
+    ...emptyTotals(),
+    tournees: all.done,
+    km: all.km,
+    revenue: all.revenue,
+    cost: all.cost,
+    margin: all.revenue - all.cost,
+    driver_cost: all.driver_cost,
+    vehicle_cost: all.vehicle_cost,
+    toll_cost: all.toll_cost,
+    subcontractor_cost: all.subcontractor_cost,
+    misc_cost: all.misc_cost,
+  };
+  totals.margin_pct = totals.revenue > 0 ? (totals.margin / totals.revenue) * 100 : 0;
+
   const months = new Map<string, MonthPoint>();
-  const alerts: MarginAlert[] = [];
-  let unbilledCount = 0;
-  let unbilledRevenue = 0;
+  for (const r of bySite) {
+    if (!keep(r) || r.done === 0) continue;
+    const m = months.get(r.month) ?? { month: r.month, revenue: 0, cost: 0, margin: 0, margin_pct: 0 };
+    m.revenue += r.revenue;
+    m.cost += r.cost;
+    m.margin += r.revenue - r.cost;
+    months.set(r.month, m);
+  }
 
-  const bump = (
-    map: Map<string, Bucket>,
-    key: string,
-    label: string,
-    sublabel: string | null,
-    threshold: number,
-    t: any,
-    p: ReturnType<typeof computeProfitability>
-  ) => {
-    const b = map.get(key) ?? {
-      key,
-      label,
-      sublabel,
-      tournees: 0,
-      km: 0,
-      hours: 0,
-      revenue: 0,
-      cost: 0,
-      margin: 0,
-      threshold,
-    };
+  // ── Regroupements ───────────────────────────────────────────────────────────
+  const bump = (map: Map<string, Bucket>, key: string, label: string, sublabel: string | null, r: TourneeStatRow) => {
+    if (r.done === 0) return;
+    const threshold = thresholdOf.get(r.company_id) ?? 8;
+    const b = map.get(key) ?? { key, label, sublabel, tournees: 0, km: 0, hours: 0, revenue: 0, cost: 0, margin: 0, threshold };
     // Un client servi par deux sociétés hérite du seuil le PLUS EXIGEANT :
     // sinon le résultat dépendrait de l'ordre des lignes.
     b.threshold = Math.max(b.threshold, threshold);
-    b.tournees += 1;
-    b.km += t.km_estimated ?? 0;
-    b.hours += t.hours_estimated ?? 0;
-    b.revenue += p.revenue;
-    b.cost += p.total_cost;
-    b.margin += p.margin;
+    b.tournees += r.done;
+    b.km += r.km;
+    b.hours += r.hours;
+    b.revenue += r.revenue;
+    b.cost += r.cost;
+    b.margin += r.revenue - r.cost;
     map.set(key, b);
   };
 
-  for (const t of rows) {
-    if (t.status === "Annulee") continue;
+  const byCompany = new Map<string, Bucket>();
+  for (const r of bySite) if (keep(r)) bump(byCompany, r.company_id, companyName.get(r.company_id) ?? "Société inconnue", null, r);
 
-    const p = computeProfitability(t, t.employees ?? null, t.vehicles ?? null);
-    const threshold = thresholdOf.get(t.company_id) ?? 8;
-    const driverName = t.employees ? `${t.employees.first_name} ${t.employees.last_name}` : null;
-    const vehicleLabel = t.vehicles ? t.vehicles.plate : null;
-
-    // ── Alertes : toutes les tournées non annulées, y compris à venir ────────
-    // Une marge négative alerte toujours, même si le revenu n'a pas été saisi :
-    // c'est justement le cas d'une tournée roulée sans tarif.
-    if (p.margin < 0 || (p.revenue > 0 && p.margin_pct < threshold)) {
-      const parts: { label: string; amount: number }[] = [
-        { label: "Chauffeur", amount: p.driver_cost },
-        { label: "Véhicule", amount: p.vehicle_cost },
-        { label: "Péages", amount: p.toll_cost },
-        { label: "Sous-traitance", amount: p.subcontractor_cost },
-        { label: "Divers", amount: p.misc_cost },
-      ].sort((a, b) => b.amount - a.amount);
-
-      alerts.push({
-        tournee_id: t.id,
-        reference: t.reference,
-        name: t.name,
-        scheduled_date: t.scheduled_date,
-        status: t.status,
-        company_name: t.companies?.name ?? "",
-        client_name: t.clients?.name ?? null,
-        driver_name: driverName,
-        vehicle_plate: vehicleLabel,
-        revenue: p.revenue,
-        cost: p.total_cost,
-        margin: p.margin,
-        margin_pct: p.revenue > 0 ? p.margin_pct : null,
-        threshold_pct: threshold,
-        main_cost_label: parts[0].label,
-        main_cost_amount: parts[0].amount,
-        level: p.margin < 0 ? "danger" : "warning",
-      });
-    }
-
-    // ── Agrégats : seules les tournées réalisées ─────────────────────────────
-    if (t.status !== "Terminee") continue;
-
-    totals.tournees += 1;
-    totals.km += t.km_estimated ?? 0;
-    totals.revenue += p.revenue;
-    totals.cost += p.total_cost;
-    totals.margin += p.margin;
-    totals.driver_cost += p.driver_cost;
-    totals.vehicle_cost += p.vehicle_cost;
-    totals.toll_cost += p.toll_cost;
-    totals.subcontractor_cost += p.subcontractor_cost;
-    totals.misc_cost += p.misc_cost;
-
-    const month = String(t.scheduled_date ?? "").slice(0, 7);
-    if (month) {
-      const m = months.get(month) ?? { month, revenue: 0, cost: 0, margin: 0, margin_pct: 0 };
-      m.revenue += p.revenue;
-      m.cost += p.total_cost;
-      m.margin += p.margin;
-      months.set(month, m);
-    }
-
-    bump(byCompany, t.company_id ?? "?", t.companies?.name ?? "Société inconnue", null, threshold, t, p);
-
-    if (t.client_id) {
-      bump(byClient, t.client_id, t.clients?.name ?? "Client inconnu", t.companies?.name ?? null, threshold, t, p);
-    } else {
-      unbilledCount += 1;
-      unbilledRevenue += p.revenue;
-    }
-
-    if (t.vehicle_id && vehicleLabel) {
-      bump(
-        byVehicle,
-        t.vehicle_id,
-        vehicleLabel,
-        [t.vehicles?.brand, t.vehicles?.model].filter(Boolean).join(" ") || null,
-        threshold,
-        t,
-        p
-      );
-    }
-
-    if (t.driver_id && driverName) {
-      bump(byDriver, t.driver_id, driverName, null, threshold, t, p);
-    } else if (t.contractor_id) {
-      bump(byDriver, `st:${t.contractor_id}`, t.contractors?.name ?? "Sous-traitant", "Sous-traitance", threshold, t, p);
+  const byClient = new Map<string, Bucket>();
+  let unbilledCount = 0;
+  let unbilledRevenue = 0;
+  for (const r of byClientRows) {
+    if (!keep(r)) continue;
+    if (r.group_key) bump(byClient, r.group_key, clientName.get(r.group_key) ?? "Client inconnu", companyName.get(r.company_id) ?? null, r);
+    else {
+      unbilledCount += r.done;
+      unbilledRevenue += r.revenue;
     }
   }
 
-  totals.margin_pct = totals.revenue > 0 ? (totals.margin / totals.revenue) * 100 : 0;
+  const byVehicle = new Map<string, Bucket>();
+  for (const r of byVehicleRows) {
+    if (!keep(r) || !r.group_key) continue;
+    const v = vehicleOf.get(r.group_key);
+    if (!v) continue;
+    bump(byVehicle, r.group_key, v.plate, [v.brand, v.model].filter(Boolean).join(" ") || null, r);
+  }
+
+  const byDriver = new Map<string, Bucket>();
+  for (const r of byDriverRows) {
+    if (!keep(r)) continue;
+    if (r.group_key) bump(byDriver, r.group_key, driverName.get(r.group_key) ?? "Chauffeur inconnu", null, r);
+    else if (r.contractor_id) {
+      bump(byDriver, `st:${r.contractor_id}`, contractorName.get(r.contractor_id) ?? "Sous-traitant", "Sous-traitance", r);
+    }
+  }
+
+  // ── Alertes : toutes les tournées non annulées, y compris à venir ───────────
+  // Une marge négative alerte toujours, même si le revenu n'a pas été saisi :
+  // c'est justement le cas d'une tournée roulée sans tarif.
+  const alerts: MarginAlert[] = alertRows.slice(0, ALERT_LIMIT).map((t) => {
+    const parts: { label: string; amount: number }[] = [
+      { label: "Chauffeur", amount: Number(t.driver_cost) },
+      { label: "Véhicule", amount: Number(t.vehicle_cost) },
+      { label: "Péages", amount: Number(t.toll_cost) },
+      { label: "Sous-traitance", amount: Number(t.subcontractor_cost) },
+      { label: "Divers", amount: Number(t.misc_cost) },
+    ].sort((a, b) => b.amount - a.amount);
+    const revenue = Number(t.revenue);
+    const margin = Number(t.margin);
+    return {
+      tournee_id: t.id,
+      reference: t.reference,
+      name: t.name,
+      scheduled_date: t.scheduled_date,
+      status: t.status,
+      company_name: companyName.get(t.company_id) ?? "",
+      client_name: t.client_id ? (clientName.get(t.client_id) ?? null) : null,
+      driver_name: t.driver_id ? (driverName.get(t.driver_id) ?? null) : t.contractor_id ? (contractorName.get(t.contractor_id) ?? null) : null,
+      vehicle_plate: t.vehicle_id ? (vehicleOf.get(t.vehicle_id)?.plate ?? null) : null,
+      revenue,
+      cost: Number(t.total_cost),
+      margin,
+      margin_pct: revenue > 0 ? (margin / revenue) * 100 : null,
+      threshold_pct: Number(t.threshold_pct),
+      main_cost_label: parts[0].label,
+      main_cost_amount: parts[0].amount,
+      level: margin < 0 ? "danger" : "warning",
+      no_driver: !t.driver_id && !t.contractor_id,
+    };
+  });
 
   return {
     from,
@@ -338,17 +342,14 @@ export async function getAnalytics(from: string, to: string, companyId?: string)
     by_vehicle: finishRows(byVehicle, totals.revenue),
     by_driver: finishRows(byDriver, totals.revenue),
     by_company: finishRows(byCompany, totals.revenue),
-    // Les tournées sans CA saisi passent en tête : ce sont les plus urgentes.
-    alerts: alerts.sort(
-      (a, b) =>
-        (a.margin_pct ?? -Infinity) - (b.margin_pct ?? -Infinity) ||
-        (a.scheduled_date ?? "").localeCompare(b.scheduled_date ?? "")
-    ),
+    // Déjà triées en SQL : les tournées sans CA saisi en tête (les plus urgentes).
+    alerts,
     months: [...months.values()]
       .map((m) => ({ ...m, margin_pct: m.revenue > 0 ? (m.margin / m.revenue) * 100 : 0 }))
       .sort((a, b) => a.month.localeCompare(b.month)),
     unbilled_tournees: unbilledCount,
     unbilled_revenue: unbilledRevenue,
+    alerts_truncated: alertRows.length > ALERT_LIMIT,
     thresholds: companies
       .map((c) => ({ company_id: c.id, company_name: c.name, margin_alert_pct: c.margin_alert_pct ?? 8 }))
       .sort((a, b) => a.company_name.localeCompare(b.company_name)),
@@ -359,10 +360,12 @@ export async function getAnalytics(from: string, to: string, companyId?: string)
 export async function getCompanyThresholds(): Promise<
   { id: string; name: string; margin_alert_pct: number }[]
 > {
-  const rows = unwrap<any[]>(
-    await supa().from("companies").select("id, name, margin_alert_pct"),
-    "company thresholds"
-  );
+  // `companies` est commune et non filtrée par scopedSupa : un gérant de
+  // société ne voit (et ne peut sélectionner) que la sienne.
+  const scope = await getScope();
+  let q = (await scopedSupa()).from("companies").select("id, name, margin_alert_pct");
+  if (scope.company_id && (scope.role === "gerant_societe" || scope.role === "chef_site")) q = q.eq("id", scope.company_id);
+  const rows = unwrap<any[]>(await q, "company thresholds");
   return rows
     .map((c) => ({ id: c.id, name: c.name, margin_alert_pct: c.margin_alert_pct ?? 8 }))
     .sort((a, b) => a.name.localeCompare(b.name));

@@ -10,6 +10,7 @@
  */
 
 import { supa, unwrap } from "@/lib/db";
+import { scopedSupa } from "@/lib/scope";
 import { getWorkspace } from "@/lib/workspace";
 
 export type PricingProfile = {
@@ -37,8 +38,9 @@ export type PriceBreakdown = {
 
 export async function getPricingProfiles(): Promise<PricingProfile[]> {
   const ws = await getWorkspace();
+  // Liste d'écran : un gérant de société ne voit que SA grille tarifaire.
   const rows = unwrap<any[]>(
-    await supa().from("pricing_profiles").select("*, companies(name)").eq("workspace", ws),
+    await (await scopedSupa()).from("pricing_profiles").select("*, companies(name)").eq("workspace", ws),
     "pricing profiles"
   );
   return rows

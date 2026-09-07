@@ -1,3 +1,4 @@
+import { financePageGuard } from "@/lib/session";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, Download } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
@@ -26,6 +27,7 @@ export default async function CloturePage({
 }: {
   searchParams: Promise<{ periode?: string; societe?: string }>;
 }) {
+  await financePageGuard();
   const { periode, societe } = await searchParams;
   const period = periode && /^\d{4}-\d{2}$/.test(periode) ? periode : shiftPeriod(currentPeriod(), -1);
 
@@ -87,11 +89,12 @@ export default async function CloturePage({
         <StatCard
           label="Factures de vente"
           value={formatNumber(data.counts.invoices)}
-          detail={
-            data.counts.other_income > 0
-              ? `+ ${formatNumber(data.counts.other_income)} produit(s) hors facture`
-              : "Hors brouillons et annulées"
-          }
+          detail={[
+            data.counts.credit_notes > 0 ? `+ ${formatNumber(data.counts.credit_notes)} avoir(s)` : null,
+            data.counts.other_income > 0 ? `+ ${formatNumber(data.counts.other_income)} produit(s) hors facture` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ") || "Hors brouillons (les factures annulées par avoir restent)"}
           tone="blue"
         />
         <StatCard label="Dépenses" value={formatNumber(data.counts.purchases)} detail="Pièces d'achat de la période" tone="orange" />

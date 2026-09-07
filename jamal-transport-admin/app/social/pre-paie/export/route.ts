@@ -1,14 +1,19 @@
 import { NextResponse } from "next/server";
 import { getPayrollLines } from "@/lib/payroll";
-import { requireBackOffice } from "@/lib/session";
-import { csvNumber, toCsv } from "@/lib/format";
+import { requireFinance } from "@/lib/session";
+import { csvNumber, currentPeriod, toCsv } from "@/lib/format";
 
 /** Export CSV des variables de pré-paie — fichier à transmettre au cabinet. */
 export async function GET(request: Request) {
-  await requireBackOffice();
+  // Accès refusé → 403 propre plutôt qu'une erreur 500
+  try {
+    await requireFinance();
+  } catch {
+    return NextResponse.json({ error: "Accès refusé" }, { status: 403 });
+  }
   const { searchParams } = new URL(request.url);
   const raw = searchParams.get("period") ?? "";
-  const period = /^\d{4}-\d{2}$/.test(raw) ? raw : new Date().toISOString().slice(0, 7);
+  const period = /^\d{4}-\d{2}$/.test(raw) ? raw : currentPeriod();
 
   const lines = await getPayrollLines(period);
 

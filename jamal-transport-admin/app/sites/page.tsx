@@ -1,15 +1,22 @@
+import { DeleteButton } from "@/components/delete-button";
 import { Plus } from "lucide-react";
-import { createSite } from "@/app/actions";
+import { createSite, deleteSite } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatusPill } from "@/components/status-pill";
-import { formatNumber, pct } from "@/lib/format";
+import { EmptyState } from "@/components/empty-state";
+import { PendingButton } from "@/components/pending-button";
+import { currentPeriod, formatNumber, pct } from "@/lib/format";
 import { getCompanyOptions, getSites } from "@/lib/queries";
+import { modulePageGuard } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function SitesPage() {
-  const sites = await getSites();
-  const companies = await getCompanyOptions();
+  // Écran du module Exploitation : refusé si le module n'est pas activé.
+  await modulePageGuard("exploitation");
+  // Liste des sites et sociétés du périmètre, en parallèle.
+  const [sites, companies] = await Promise.all([getSites(), getCompanyOptions()]);
+  const period = currentPeriod();
 
   return (
     <main className="page">
@@ -64,10 +71,10 @@ export default async function SitesPage() {
             <input id="observations" name="observations" />
           </div>
           <div className="full">
-            <button className="button" type="submit">
+            <PendingButton pendingLabel="Ajout…">
               <Plus size={16} aria-hidden="true" />
               Ajouter le site
-            </button>
+            </PendingButton>
           </div>
         </form>
       </section>
@@ -75,30 +82,35 @@ export default async function SitesPage() {
       <section className="panel">
         <div className="panel-header">
           <div>
-            <h2>Repartition operationnelle</h2>
-            <p>Les sites de l'espace actif et leurs indicateurs</p>
+            <h2>Répartition operationnelle</h2>
+            <p>Les sites de l'espace actif et leur activité réelle sur {period} (tournées et missions saisies)</p>
           </div>
         </div>
+        {sites.length === 0 ? (
+          <EmptyState
+            title="Aucun site dans cet espace"
+            hint="Ajoute le premier site avec le formulaire ci-dessus : tournées, véhicules et salariés s'y rattacheront."
+          />
+        ) : (
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
-                <th>Societe</th>
+                <th>Société</th>
                 <th>Site</th>
                 <th>Region</th>
                 <th>Mode</th>
-                <th>Tournees</th>
-                <th>Vehicules</th>
-                <th>Salaries</th>
+                <th>Tournees ({period})</th>
+                <th>Réalisées</th>
+                <th>Véhicules</th>
+                <th>Salariés</th>
                 <th>Incidents</th>
-                <th>Ponctualite</th>
+                <th>Taux de réalisation</th>
+                <th aria-label="Actions"></th>
               </tr>
             </thead>
             <tbody>
-              {sites.length === 0 ? (
-                <tr><td colSpan={9}>Aucun site dans cet espace — ajoute le premier avec le formulaire ci-dessus</td></tr>
-              ) : (
-                sites.map((site) => (
+              {sites.map((site) => (
                   <tr key={site.id}>
                     <td>
                       <span className="company-dot" style={{ backgroundColor: site.company_color }} />
@@ -109,17 +121,26 @@ export default async function SitesPage() {
                     <td>
                       <StatusPill value={site.mode === "Sous-traitance pilotee" ? "A revoir" : "Actif"} />
                     </td>
-                    <td>{formatNumber(site.monthly_routes)}</td>
+                    <td>
+                      {formatNumber(site.routes_month)}
+                      {site.monthly_routes > 0 ? <span className="muted-note"> / {formatNumber(site.monthly_routes)} prévu</span> : null}
+                    </td>
+                    <td>{formatNumber(site.completed_routes)}</td>
                     <td>{formatNumber(site.actual_vehicles)}</td>
                     <td>{formatNumber(site.actual_employees)}</td>
                     <td>{formatNumber(site.incidents)}</td>
-                    <td>{pct(site.on_time_rate)}</td>
+                    <td>{site.completion_pct === null ? "—" : pct(site.completion_pct)}</td>
+                    <td className="num">
+                      {/* Refusée par le serveur tant que le site porte des
+                          salariés, véhicules, tournées ou sous-traitants. */}
+                      <DeleteButton action={deleteSite} id={site.id} quoi={`le site « ${site.name} »`} />
+                    </td>
                   </tr>
-                ))
-              )}
+              ))}
             </tbody>
           </table>
         </div>
+        )}
       </section>
     </main>
   );

@@ -1,34 +1,69 @@
-import { Plus } from "lucide-react";
-import { assignMission, attachMissionToTournee, createMission, updateMissionStatus } from "@/app/actions";
+import Link from "next/link";
+import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { createMission } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { StatusPill } from "@/components/status-pill";
 import { formatCurrency, formatDate, formatNumber } from "@/lib/format";
 import { getSiteOptions } from "@/lib/queries";
-import { getDriverOptions, getVehicleOptions } from "@/lib/tournees";
-import { getClientOptions, getMissions, getOpenTourneeOptions, missionStats, type MissionRow } from "@/lib/missions";
+import { getDriverOptions, getVehicleOptions, shiftIso, windowFromParams } from "@/lib/tournees";
+import { defaultMissionWindow, getClientOptions, getMissions, missionStats, MISSIONS_LIMIT, type MissionRow } from "@/lib/missions";
+import { modulePageGuard } from "@/lib/session";
+import { EmptyState } from "@/components/empty-state";
 
 export const dynamic = "force-dynamic";
 
-export default async function MissionsPage() {
-  const missions = await getMissions();
-  const clients = await getClientOptions();
-  const sites = await getSiteOptions();
-  const drivers = await getDriverOptions();
-  const vehicles = await getVehicleOptions();
-  const tournees = await getOpenTourneeOptions();
+/**
+ * Liste des missions sur une fenêtre de dates (défaut −7 / +14 jours), 300
+ * lignes par page. Aucune action en ligne : l'affectation, le rattachement et
+ * les statuts se font sur la fiche — 20 000 missions × 3 listes déroulantes
+ * mettaient la page à genoux.
+ */
+export default async function MissionsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; page?: string }> }) {
+  // Écran du module Exploitation : refusé si le module n'est pas activé.
+  await modulePageGuard("exploitation");
+  const params = await searchParams;
+  const window = windowFromParams(params, defaultMissionWindow());
+  const page = Math.max(1, Number.parseInt(params.page ?? "1", 10) || 1);
+  const [{ missions, hasMore }, clients, sites, drivers, vehicles] = await Promise.all([
+    getMissions(window, page),
+    getClientOptions(),
+    getSiteOptions(),
+    getDriverOptions(),
+    getVehicleOptions(),
+  ]);
   const stats = missionStats(missions);
 
   const active = missions.filter((m) => m.status === "Affectee" || m.status === "En cours");
   const toAssign = missions.filter((m) => m.status === "Brouillon");
   const history = missions.filter((m) => ["Livree", "Echec", "Annulee"].includes(m.status));
+  const span = Math.round((Date.parse(window.to) - Date.parse(window.from)) / 86400000) + 1;
+  const link = (from: string, to: string, p = 1) => `/missions?from=${from}&to=${to}${p > 1 ? `&page=${p}` : ""}`;
 
   return (
     <main className="page">
       <PageHeader eyebrow="Exploitation" title="Missions" />
 
+      <nav className="period-switch" aria-label="Fenêtre de dates">
+        <Link href={link(shiftIso(window.from, -span), shiftIso(window.to, -span))} className="period-chip">
+          <ChevronLeft size={14} aria-hidden="true" /> Période précédente
+        </Link>
+        <Link href="/missions" className="period-chip active">Autour d'aujourd'hui</Link>
+        <Link href={link(shiftIso(window.from, span), shiftIso(window.to, span))} className="period-chip">
+          Période suivante <ChevronRight size={14} aria-hidden="true" />
+        </Link>
+        <form method="get" action="/missions" className="inline-form">
+          <input type="date" name="from" defaultValue={window.from} aria-label="Du" />
+          <input type="date" name="to" defaultValue={window.to} aria-label="Au" />
+          <button className="button ghost" type="submit">Afficher</button>
+        </form>
+        <span className="muted-note">
+          {formatDate(window.from)} → {formatDate(window.to)} · {missions.length} mission(s){page > 1 ? ` · page ${page}` : ""}
+        </span>
+      </nav>
+
       <section className="stat-grid" aria-label="Indicateurs missions">
-        <StatCard label="Missions" value={formatNumber(stats.total)} detail={`${formatNumber(stats.km)} km au total`} tone="blue" />
+        <StatCard label="Missions" value={formatNumber(stats.total)} detail={`${formatNumber(stats.km)} km sur la période`} tone="blue" />
         <StatCard label="Actives" value={formatNumber(stats.active)} detail="Affectées + en cours" tone="orange" />
         <StatCard label="À affecter" value={formatNumber(stats.to_assign)} detail="Brouillons sans chauffeur" tone="red" />
         <StatCard label="Livrées" value={formatNumber(stats.delivered)} detail={`${formatCurrency(stats.delivered_revenue)} de CA`} tone="green" />
@@ -38,7 +73,7 @@ export default async function MissionsPage() {
         <div className="panel-header">
           <div>
             <h2>Créer une mission</h2>
-            <p>Un ordre de transport client — affectable à un chauffeur, un véhicule et une tournée</p>
+            <p>Un ordre de transport client — affectable ensuite à un chauffeur, un véhicule et une tournée depuis sa fiche</p>
           </div>
         </div>
         <form action={createMission} className="form-grid">
@@ -61,24 +96,80 @@ export default async function MissionsPage() {
             </select>
           </div>
           <div className="field">
-            <label htmlFor="scheduled_date">Date</label>
+            <label htmlFor="client_order_ref">Réf. commande client</label>
+            <input id="client_order_ref" name="client_order_ref" placeholder="N° de commande / BL" />
+          </div>
+          <div className="field">
+            <label htmlFor="pickup_date">Date d'enlèvement</label>
+            <input id="pickup_date" name="pickup_date" type="date" />
+          </div>
+          <div className="field">
+            <label htmlFor="pickup_time">Heure d'enlèvement</label>
+            <input id="pickup_time" name="pickup_time" type="time" />
+          </div>
+          <div className="field">
+            <label htmlFor="scheduled_date">Date de livraison</label>
             <input id="scheduled_date" name="scheduled_date" type="date" required />
           </div>
           <div className="field">
-            <label htmlFor="scheduled_time">Heure</label>
+            <label htmlFor="scheduled_time">Heure de livraison</label>
             <input id="scheduled_time" name="scheduled_time" type="time" />
+          </div>
+          <div className="field">
+            <label htmlFor="delivery_window_start">Créneau de livraison (début)</label>
+            <input id="delivery_window_start" name="delivery_window_start" type="time" />
+          </div>
+          <div className="field">
+            <label htmlFor="delivery_window_end">Créneau de livraison (fin)</label>
+            <input id="delivery_window_end" name="delivery_window_end" type="time" />
           </div>
           <div className="field">
             <label htmlFor="pickup_city">Ville d'enlèvement</label>
             <input id="pickup_city" name="pickup_city" required />
           </div>
           <div className="field">
+            <label htmlFor="pickup_address">Adresse d'enlèvement</label>
+            <input id="pickup_address" name="pickup_address" placeholder="Rue, code postal" />
+          </div>
+          <div className="field">
+            <label htmlFor="pickup_contact">Contact enlèvement</label>
+            <input id="pickup_contact" name="pickup_contact" placeholder="Nom sur place" />
+          </div>
+          <div className="field">
+            <label htmlFor="pickup_phone">Téléphone enlèvement</label>
+            <input id="pickup_phone" name="pickup_phone" type="tel" />
+          </div>
+          <div className="field">
             <label htmlFor="delivery_city">Ville de livraison</label>
             <input id="delivery_city" name="delivery_city" required />
           </div>
           <div className="field">
+            <label htmlFor="delivery_address">Adresse de livraison</label>
+            <input id="delivery_address" name="delivery_address" placeholder="Rue, code postal — affichée au chauffeur" />
+          </div>
+          <div className="field">
+            <label htmlFor="delivery_contact">Contact livraison</label>
+            <input id="delivery_contact" name="delivery_contact" placeholder="Nom du destinataire" />
+          </div>
+          <div className="field">
+            <label htmlFor="delivery_phone">Téléphone livraison</label>
+            <input id="delivery_phone" name="delivery_phone" type="tel" />
+          </div>
+          <div className="field">
             <label htmlFor="cargo_description">Marchandise</label>
             <input id="cargo_description" name="cargo_description" placeholder="ex: 12 palettes sec" />
+          </div>
+          <div className="field">
+            <label htmlFor="weight_kg">Poids (kg)</label>
+            <input id="weight_kg" name="weight_kg" type="number" step="0.1" min="0" />
+          </div>
+          <div className="field">
+            <label htmlFor="pallets">Palettes</label>
+            <input id="pallets" name="pallets" type="number" step="1" min="0" />
+          </div>
+          <div className="field">
+            <label htmlFor="parcels">Colis</label>
+            <input id="parcels" name="parcels" type="number" step="1" min="0" />
           </div>
           <div className="field">
             <label htmlFor="priority">Priorité</label>
@@ -115,6 +206,16 @@ export default async function MissionsPage() {
               ))}
             </select>
           </div>
+          <div className="field">
+            <label htmlFor="requires_adr">Matières dangereuses</label>
+            <label className="muted-note">
+              <input id="requires_adr" name="requires_adr" type="checkbox" value="on" /> Transport ADR (majoration tarifaire)
+            </label>
+          </div>
+          <div className="field full">
+            <label htmlFor="notes">Notes</label>
+            <textarea id="notes" name="notes" rows={2} placeholder="Consignes de livraison, accès, contact sur place…" />
+          </div>
           <div className="full">
             <button className="button" type="submit">
               <Plus size={16} aria-hidden="true" />
@@ -124,54 +225,30 @@ export default async function MissionsPage() {
         </form>
       </section>
 
-      <MissionTable
-        title="Missions actives"
-        subtitle="Affectées et en cours de réalisation"
-        missions={active}
-        drivers={drivers}
-        vehicles={vehicles}
-        tournees={tournees}
-      />
-      <MissionTable
-        title="À affecter"
-        subtitle="Brouillons sans chauffeur ni véhicule"
-        missions={toAssign}
-        drivers={drivers}
-        vehicles={vehicles}
-        tournees={tournees}
-      />
-      <MissionTable
-        title="Historique"
-        subtitle="Missions livrées, en échec ou annulées"
-        missions={history}
-        drivers={drivers}
-        vehicles={vehicles}
-        tournees={tournees}
-        readonly
-      />
+      <MissionTable title="Missions actives" subtitle="Affectées et en cours de réalisation" missions={active} />
+      <MissionTable title="À affecter" subtitle="Brouillons sans chauffeur ni véhicule" missions={toAssign} />
+      <MissionTable title="Historique" subtitle="Missions livrées, en échec ou annulées" missions={history} />
+
+      {page > 1 || hasMore ? (
+        <nav className="period-switch" aria-label="Pagination">
+          {page > 1 ? (
+            <Link href={link(window.from, window.to, page - 1)} className="period-chip">
+              <ChevronLeft size={14} aria-hidden="true" /> Page précédente
+            </Link>
+          ) : null}
+          {hasMore ? (
+            <Link href={link(window.from, window.to, page + 1)} className="period-chip">
+              Page suivante <ChevronRight size={14} aria-hidden="true" />
+            </Link>
+          ) : null}
+          <span className="muted-note">{MISSIONS_LIMIT} missions par page — réduis la fenêtre de dates pour une liste plus courte</span>
+        </nav>
+      ) : null}
     </main>
   );
 }
 
-type Option = { id: string; label: string };
-
-function MissionTable({
-  title,
-  subtitle,
-  missions,
-  drivers,
-  vehicles,
-  tournees,
-  readonly = false,
-}: {
-  title: string;
-  subtitle: string;
-  missions: MissionRow[];
-  drivers: Option[];
-  vehicles: Option[];
-  tournees: Option[];
-  readonly?: boolean;
-}) {
+function MissionTable({ title, subtitle, missions }: { title: string; subtitle: string; missions: MissionRow[] }) {
   return (
     <section className="panel">
       <div className="panel-header">
@@ -181,7 +258,7 @@ function MissionTable({
         </div>
       </div>
       <div className="table-wrap">
-        <table className="data-table">
+        <table className="data-table table-cards">
           <thead>
             <tr>
               <th>Référence</th>
@@ -190,78 +267,49 @@ function MissionTable({
               <th>Date</th>
               <th>Chauffeur / Véhicule</th>
               <th>Tournée</th>
-              <th>Prix HT</th>
-              <th>Suivi client</th>
+              <th className="num">Prix HT</th>
+              <th>Suivi</th>
               <th>État</th>
-              {readonly ? null : <th>Actions</th>}
             </tr>
           </thead>
           <tbody>
             {missions.length === 0 ? (
-              <tr><td colSpan={readonly ? 9 : 10}>Aucune mission</td></tr>
+              <tr><td colSpan={9}><EmptyState title="Aucune mission sur la période" hint="Élargis la période, ou crée un ordre de transport avec le formulaire au-dessus." /></td></tr>
             ) : (
               missions.map((mission) => (
                 <tr key={mission.id}>
-                  <td className="strong-cell">
-                    {mission.reference}
+                  <td className="strong-cell" data-label="Référence">
+                    <Link href={`/missions/${mission.id}`}>{mission.reference}</Link>
                     {mission.priority !== "Normale" ? (
                       <div className="muted-note">
                         <StatusPill value={mission.priority} />
                       </div>
                     ) : null}
                   </td>
-                  <td>{mission.client_name ?? "—"}</td>
-                  <td>
+                  <td data-label="Client">
+                    {mission.client_name ?? "—"}
+                    {mission.client_order_ref ? <div className="muted-note">Réf. {mission.client_order_ref}</div> : null}
+                  </td>
+                  <td data-label="Trajet">
                     {mission.pickup_city} → {mission.delivery_city}
                     {mission.cargo_description ? <div className="muted-note">{mission.cargo_description}</div> : null}
                   </td>
-                  <td>
+                  <td data-label="Date">
                     {formatDate(mission.scheduled_date)}
                     {mission.scheduled_time ? <div className="muted-note">{mission.scheduled_time}</div> : null}
+                    {mission.delivery_window_start ? (
+                      <div className="muted-note">créneau {mission.delivery_window_start}{mission.delivery_window_end ? ` – ${mission.delivery_window_end}` : ""}</div>
+                    ) : null}
                   </td>
-                  <td>
-                    {readonly ? (
-                      <>
-                        {mission.driver_name ?? "Non affecté"}
-                        <div className="muted-note">{mission.vehicle_plate ?? ""}</div>
-                      </>
-                    ) : (
-                      <form action={assignMission} className="inline-form">
-                        <input type="hidden" name="id" value={mission.id} />
-                        <select name="driver_id" defaultValue={mission.driver_id ?? ""} aria-label="Chauffeur">
-                          <option value="">Chauffeur…</option>
-                          {drivers.map((d) => (
-                            <option key={d.id} value={d.id}>{d.label}</option>
-                          ))}
-                        </select>
-                        <select name="vehicle_id" defaultValue={mission.vehicle_id ?? ""} aria-label="Véhicule">
-                          <option value="">Véhicule…</option>
-                          {vehicles.map((v) => (
-                            <option key={v.id} value={v.id}>{v.label}</option>
-                          ))}
-                        </select>
-                        <button className="button ghost" type="submit">OK</button>
-                      </form>
-                    )}
+                  <td data-label="Chauffeur / Véhicule">
+                    {mission.driver_name ?? "Non affecté"}
+                    <div className="muted-note">{mission.vehicle_plate ?? ""}</div>
                   </td>
-                  <td>
-                    {readonly ? (
-                      mission.tournee_reference ?? "—"
-                    ) : (
-                      <form action={attachMissionToTournee} className="inline-form">
-                        <input type="hidden" name="id" value={mission.id} />
-                        <select name="tournee_id" defaultValue={mission.tournee_id ?? ""} aria-label="Tournée">
-                          <option value="">Aucune</option>
-                          {tournees.map((t) => (
-                            <option key={t.id} value={t.id}>{t.label}</option>
-                          ))}
-                        </select>
-                        <button className="button ghost" type="submit">OK</button>
-                      </form>
-                    )}
+                  <td data-label="Tournée">
+                    {mission.tournee_id ? <Link href={`/tournees/${mission.tournee_id}`}>{mission.tournee_reference ?? "Tournée"}</Link> : "—"}
                   </td>
-                  <td>{formatCurrency(mission.price)}</td>
-                  <td>
+                  <td className="num" data-label="Prix HT">{formatCurrency(mission.price)}</td>
+                  <td data-label="Suivi">
                     {mission.tracking_token ? (
                       <a href={`/suivi/${mission.tracking_token}`} target="_blank" rel="noreferrer" className="muted-note">
                         Lien de suivi
@@ -269,24 +317,19 @@ function MissionTable({
                     ) : (
                       "—"
                     )}
+                    {["Livree", "Echec"].includes(mission.status) ? (
+                      <>
+                        <br />
+                        <Link href={`/missions/${mission.id}/pod`} className="muted-note" title="Preuve de livraison">
+                          Preuve (POD)
+                        </Link>
+                      </>
+                    ) : null}
                   </td>
-                  <td><StatusPill value={mission.status} /></td>
-                  {readonly ? null : (
-                    <td>
-                      <form action={updateMissionStatus} className="inline-form">
-                        <input type="hidden" name="id" value={mission.id} />
-                        <select name="status" defaultValue={mission.status} aria-label="Statut">
-                          <option>Brouillon</option>
-                          <option>Affectee</option>
-                          <option>En cours</option>
-                          <option>Livree</option>
-                          <option>Echec</option>
-                          <option>Annulee</option>
-                        </select>
-                        <button className="button ghost" type="submit">OK</button>
-                      </form>
-                    </td>
-                  )}
+                  <td data-label="État">
+                    <StatusPill value={mission.status} />
+                    {mission.billing_status === "Facturee" ? <div className="muted-note">Facturée</div> : null}
+                  </td>
                 </tr>
               ))
             )}

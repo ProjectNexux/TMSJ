@@ -1,5 +1,9 @@
+import { deleteCashAccount, deleteCashForecast, deleteCashTransaction } from "@/app/actions";
+import { DeleteButton } from "@/components/delete-button";
+import { financePageGuard } from "@/lib/session";
 import { Check, Plus } from "lucide-react";
-import { createCashAccount, createCashForecast, createCashTransaction, markForecastDone } from "./actions";
+import { createCashAccount, createCashForecast, createCashTransaction, markForecastDone, setDefaultCashAccount } from "./actions";
+import { PendingButton } from "@/app/facturation/pending-button";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { currentPeriod, formatCurrency, formatDate, formatNumber } from "@/lib/format";
@@ -16,10 +20,9 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function TreasuryPage() {
+  await financePageGuard();
   const month = currentPeriod();
-  const accounts = await getCashAccounts();
-  const transactions = await getCashTransactions();
-  const forecast = await getForecast();
+  const [accounts, transactions, forecast] = await Promise.all([getCashAccounts(), getCashTransactions(), getForecast()]);
   const summary = treasurySummary(accounts, transactions, forecast, month);
   const projection = weeklyProjection(accounts, forecast);
 
@@ -48,23 +51,33 @@ export default async function TreasuryPage() {
             </div>
           </div>
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table compact">
               <thead>
-                <tr><th>Compte</th><th>Banque</th><th>Solde</th></tr>
+                <tr><th>Compte</th><th>Banque</th><th>Solde</th><th>Par défaut</th></tr>
               </thead>
               <tbody>
                 {accounts.length === 0 ? (
-                  <tr><td colSpan={3}>Aucun compte — ajoute le premier ci-dessous</td></tr>
+                  <tr><td colSpan={4}>Aucun compte — ajoute le premier ci-dessous</td></tr>
                 ) : (
                   accounts.map((account) => (
                     <tr key={account.id}>
-                      <td className="strong-cell">
-                        {account.name}
-                        {account.is_default ? <span className="muted-note"> · par défaut</span> : null}
-                      </td>
+                      <td className="strong-cell">{account.name}</td>
                       <td>{account.bank ?? "—"}</td>
                       <td className={account.balance >= 0 ? "margin-positive" : "margin-negative"}>
                         {formatCurrency(account.balance)}
+                      </td>
+                      <td>
+                        {account.is_default ? (
+                          <span className="muted-note">Compte par défaut</span>
+                        ) : (
+                          // Un seul compte par défaut : le choisir retire le statut à l'autre
+                          <form action={setDefaultCashAccount}>
+                            <input type="hidden" name="id" value={account.id} />
+                            <PendingButton className="button ghost" pendingLabel="…">Définir par défaut</PendingButton>
+                          </form>
+                        )}
+                        {/* Refusée dès qu'un mouvement ou un encaissement s'y rattache. */}
+                        <DeleteButton action={deleteCashAccount} id={account.id} quoi={`le compte « ${account.name} »`} />
                       </td>
                     </tr>
                   ))
@@ -93,7 +106,7 @@ export default async function TreasuryPage() {
               </select>
             </div>
             <div className="full">
-              <button className="button" type="submit"><Plus size={16} aria-hidden="true" />Ajouter le compte</button>
+              <PendingButton pendingLabel="Ajout…"><Plus size={16} aria-hidden="true" />Ajouter le compte</PendingButton>
             </div>
           </form>
         </div>
@@ -143,7 +156,7 @@ export default async function TreasuryPage() {
               </select>
             </div>
             <div className="full">
-              <button className="button" type="submit"><Plus size={16} aria-hidden="true" />Enregistrer</button>
+              <PendingButton pendingLabel="Enregistrement…"><Plus size={16} aria-hidden="true" />Enregistrer</PendingButton>
             </div>
           </form>
 
@@ -222,10 +235,13 @@ export default async function TreasuryPage() {
                       ) : (
                         <form action={markForecastDone}>
                           <input type="hidden" name="id" value={item.id} />
-                          <button className="button ghost" type="submit" title="Marquer comme réalisé">
+                          <PendingButton className="button ghost" pendingLabel="…" title="Marquer comme réalisé">
                             <Check size={14} aria-hidden="true" /> Réalisé
-                          </button>
+                          </PendingButton>
                         </form>
+                      )}
+                      {item.auto ? null : (
+                        <DeleteButton action={deleteCashForecast} id={item.id} quoi={`la prévision « ${item.label} »`} />
                       )}
                     </td>
                   </tr>
@@ -274,11 +290,11 @@ export default async function TreasuryPage() {
         <div className="table-wrap">
           <table className="data-table">
             <thead>
-              <tr><th>Date</th><th>Libellé</th><th>Catégorie</th><th>Compte</th><th>Montant</th></tr>
+              <tr><th>Date</th><th>Libellé</th><th>Catégorie</th><th>Compte</th><th>Montant</th><th aria-label="Actions"></th></tr>
             </thead>
             <tbody>
               {transactions.length === 0 ? (
-                <tr><td colSpan={5}>Aucun mouvement</td></tr>
+                <tr><td colSpan={6}>Aucun mouvement</td></tr>
               ) : (
                 transactions.map((tx) => (
                   <tr key={tx.id}>
@@ -291,6 +307,15 @@ export default async function TreasuryPage() {
                     <td>{tx.account_name ?? "—"}</td>
                     <td className={tx.amount >= 0 ? "margin-positive" : "margin-negative"}>
                       {formatCurrency(tx.amount)}
+                    </td>
+                    <td className="num">
+                      {/* Un mouvement « auto » reflète une facture encaissée :
+                          le serveur refuse de l'effacer ici. */}
+                      {tx.source === "invoice" ? (
+                        <span className="muted-note">via Facturation</span>
+                      ) : (
+                        <DeleteButton action={deleteCashTransaction} id={tx.id} quoi={`le mouvement « ${tx.label} »`} />
+                      )}
                     </td>
                   </tr>
                 ))

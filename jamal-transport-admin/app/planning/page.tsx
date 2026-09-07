@@ -8,18 +8,24 @@ import { formatCurrency, formatDate, formatNumber, pct } from "@/lib/format";
 import { getSiteOptions } from "@/lib/queries";
 import { getClientOptions } from "@/lib/missions";
 import { getDriverOptions, getVehicleOptions } from "@/lib/tournees";
-import { detectConflicts, getWeek, mondayOf, shiftDays } from "@/lib/planning";
+import { buildDriverLanes, detectConflicts, getWeek, mondayOf, PLANNING_WEEK_LIMIT, shiftDays } from "@/lib/planning";
+import { DriverGantt } from "@/components/planning/driver-gantt";
+import { todayParis } from "@/lib/format";
+import { modulePageGuard } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function PlanningPage({
   searchParams,
 }: {
-  searchParams: Promise<{ semaine?: string }>;
+  searchParams: Promise<{ semaine?: string; vue?: string; site?: string }>;
 }) {
-  const { semaine } = await searchParams;
+  // Écran du module Exploitation : refusé si le module n'est pas activé.
+  await modulePageGuard("exploitation");
+  const { semaine, vue, site } = await searchParams;
+  const view = vue === "chauffeurs" ? "chauffeurs" : "semaine";
   const weekStart = semaine && /^\d{4}-\d{2}-\d{2}$/.test(semaine) ? mondayOf(new Date(`${semaine}T00:00:00Z`)) : mondayOf();
-  const days = await getWeek(weekStart);
+  const days = await getWeek(weekStart, site ?? null);
   const conflicts = detectConflicts(days);
   const [drivers, vehicles, sites, clients] = await Promise.all([
     getDriverOptions(),
@@ -28,6 +34,11 @@ export default async function PlanningPage({
     getClientOptions(),
   ]);
 
+  const lanes = buildDriverLanes(days, drivers);
+  // Grosse exploitation : au-delà du plafond, on le dit au lieu d'afficher une
+  // semaine incomplète sans prévenir (le filtre par site remet le compte à zéro).
+  const shown = days.reduce((n, d) => n + d.tournees.length, 0);
+  const capped = shown >= PLANNING_WEEK_LIMIT;
   const all = days.flatMap((d) => d.tournees).filter((t) => t.status !== "Annulee");
   const revenue = all.reduce((s, t) => s + t.profitability.revenue, 0);
   const cost = all.reduce((s, t) => s + t.profitability.total_cost, 0);
@@ -38,17 +49,34 @@ export default async function PlanningPage({
       <PageHeader eyebrow="Exploitation" title="Planning" />
 
       <nav className="period-switch" aria-label="Navigation semaine">
-        <Link href={`/planning?semaine=${shiftDays(weekStart, -7)}`} className="period-chip">
+        <Link href={`/planning?semaine=${shiftDays(weekStart, -7)}&vue=${view}`} className="period-chip">
           <ChevronLeft size={14} aria-hidden="true" /> Semaine précédente
         </Link>
-        <Link href="/planning" className="period-chip active">Semaine courante</Link>
-        <Link href={`/planning?semaine=${shiftDays(weekStart, 7)}`} className="period-chip">
+        <Link href={`/planning?vue=${view}`} className="period-chip active">Semaine courante</Link>
+        <Link href={`/planning?semaine=${shiftDays(weekStart, 7)}&vue=${view}`} className="period-chip">
           Semaine suivante <ChevronRight size={14} aria-hidden="true" />
         </Link>
         <span className="muted-note">
           {formatDate(weekStart)} → {formatDate(shiftDays(weekStart, 6))}
         </span>
       </nav>
+
+      {capped ? (
+        <p className="access-notice">
+          Semaine très chargée : seules les {PLANNING_WEEK_LIMIT} premières tournées sont affichées. Filtre par site pour voir le reste
+          {sites.length ? " — " : ""}
+          {sites.map((s) => (
+            <Link key={s.id} href={`/planning?semaine=${weekStart}&vue=${view}&site=${s.id}`} className="link-inline">
+              {s.label}{" "}
+            </Link>
+          ))}
+        </p>
+      ) : null}
+      {site ? (
+        <p className="muted-note">
+          Filtré sur un site — <Link href={`/planning?semaine=${weekStart}&vue=${view}`}>voir tous les sites</Link>
+        </p>
+      ) : null}
 
       <section className="stat-grid" aria-label="Indicateurs de la semaine">
         <StatCard label="Tournées" value={formatNumber(all.length)} detail={`${formatNumber(km)} km`} tone="blue" />
@@ -88,6 +116,31 @@ export default async function PlanningPage({
         </section>
       ) : null}
 
+      <nav className="period-switch" aria-label="Type de vue">
+        <Link href={`/planning?semaine=${weekStart}&vue=semaine`} className={view === "semaine" ? "period-chip active" : "period-chip"}>
+          Par jour
+        </Link>
+        <Link href={`/planning?semaine=${weekStart}&vue=chauffeurs`} className={view === "chauffeurs" ? "period-chip active" : "period-chip"}>
+          Par chauffeur
+        </Link>
+        <span className="muted-note">
+          {view === "chauffeurs"
+            ? "Qui est chargé, qui est libre — et ce qui n'a encore personne"
+            : "Les tournées de chaque jour, avec leur marge"}
+        </span>
+      </nav>
+
+      {view === "chauffeurs" ? (
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2>Charge par chauffeur</h2>
+              <p>La ligne « Non affecté » doit être vide avant le jour J — affecté directement depuis la carte</p>
+            </div>
+          </div>
+          <DriverGantt lanes={lanes} days={days} drivers={drivers} vehicles={vehicles} today={todayParis()} />
+        </section>
+      ) : (
       <section className="week-grid">
         {days.map((day) => (
           <article className={day.tournees.length ? "week-day" : "week-day empty"} key={day.date}>
@@ -122,6 +175,7 @@ export default async function PlanningPage({
           </article>
         ))}
       </section>
+      )}
 
       <section className="panel">
         <div className="panel-header">
@@ -196,7 +250,7 @@ export default async function PlanningPage({
           </div>
           <div className="field">
             <label htmlFor="p_flat">Forfait jour (€)</label>
-            <input id="p_flat" name="revenue_flat" type="number" min="0" defaultValue={520} />
+            <input id="p_flat" name="revenue_flat" type="number" step="0.01" min="0" defaultValue={520} />
           </div>
           <div className="field">
             <label htmlFor="p_rate">Tarif km (€/km)</label>
@@ -204,7 +258,7 @@ export default async function PlanningPage({
           </div>
           <div className="field">
             <label htmlFor="p_toll">Péages (€)</label>
-            <input id="p_toll" name="toll_cost" type="number" min="0" defaultValue={0} />
+            <input id="p_toll" name="toll_cost" type="number" step="0.01" min="0" defaultValue={0} />
           </div>
           <div className="full">
             <button className="button" type="submit">

@@ -1,3 +1,11 @@
+# Fichiers macOS
+.DS_Store
 
 # Corbeille locale (suppressions differees)
 _to_delete/
+
+# Dossier de transfert des livraisons (archives de travail, sauvegardes)
+_livraison-ui/
+
+# Script de configuration locale
+deploy-vercel.sh

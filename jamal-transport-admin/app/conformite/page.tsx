@@ -2,10 +2,11 @@ import Link from "next/link";
 import { BadgeCheck, FilePlus2, Save, ShieldAlert } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { StatusPill } from "@/components/status-pill";
+import { StatusPill, categoryLabel, statusLabel } from "@/components/status-pill";
 import { formatDate, formatNumber } from "@/lib/format";
 import { ATTESTATION_KINDS, LICENCE_KINDS, WARNING_DAYS, getCompliance, type ExpiryStatus } from "@/lib/conformite";
 import { getCompanyThresholds } from "@/lib/analytics";
+import { modulePageGuard } from "@/lib/session";
 import { assignLotiCopies, saveContractorAttestation, saveLicence, saveVehicleLotiCopy } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,7 @@ function Deadline({ status, date, daysLeft }: { status: ExpiryStatus; date: stri
 }
 
 export default async function ConformitePage() {
+  await modulePageGuard("conformite");
   const [data, companies] = await Promise.all([getCompliance(), getCompanyThresholds()]);
   const { summary } = data;
 
@@ -365,10 +367,20 @@ export default async function ConformitePage() {
                         <span className="muted-note">Aucune pièce</span>
                       ) : (
                         <span className="muted-note">
-                          {c.attestations
-                            .slice(0, 4)
-                            .map((a) => `${a.kind} → ${a.expires_on ?? "?"}`)
-                            .join(" · ")}
+                          {c.attestations.slice(0, 4).map((a, i) => (
+                            <span key={a.id}>
+                              {i > 0 ? " · " : ""}
+                              {a.kind} → {a.expires_on ?? "?"}
+                              {a.download_url ? (
+                                <>
+                                  {" "}
+                                  <a href={a.download_url} target="_blank" rel="noreferrer">
+                                    (ouvrir)
+                                  </a>
+                                </>
+                              ) : null}
+                            </span>
+                          ))}
                         </span>
                       )}
                     </td>
@@ -381,7 +393,7 @@ export default async function ConformitePage() {
 
         <div className="inner-panel">
           <h3>Enregistrer une attestation reçue</h3>
-          <form action={saveContractorAttestation} className="form-grid">
+          <form action={saveContractorAttestation} className="form-grid" encType="multipart/form-data">
             <div className="field">
               <label htmlFor="att_contractor">Sous-traitant</label>
               <select id="att_contractor" name="contractor_id" required>
@@ -405,15 +417,20 @@ export default async function ConformitePage() {
             </div>
             <div className="field">
               <label htmlFor="att_issued">Délivrée le</label>
-              <input id="att_issued" name="issued_on" type="date" />
+              <input id="att_issued" name="issued_on" type="date" required />
             </div>
             <div className="field">
               <label htmlFor="att_expires">Valable jusqu'au</label>
+              {/* Obligatoire sauf vigilance URSSAF (6 mois déduits de la délivrance) */}
               <input id="att_expires" name="expires_on" type="date" />
             </div>
-            <div className="field full">
+            <div className="field">
+              <label htmlFor="att_file">Le document (PDF ou photo)</label>
+              <input id="att_file" name="file" type="file" accept="application/pdf,image/jpeg,image/png" />
+            </div>
+            <div className="field">
               <label htmlFor="att_notes">Notes</label>
-              <input id="att_notes" name="notes" placeholder="Laisse vide l'échéance : 6 mois seront appliqués pour une vigilance URSSAF" />
+              <input id="att_notes" name="notes" placeholder="Échéance obligatoire, sauf vigilance URSSAF (6 mois déduits de la délivrance)" />
             </div>
             <div className="full">
               <button className="button" type="submit">
@@ -430,8 +447,8 @@ export default async function ConformitePage() {
           <div>
             <h2>Conducteurs — pièces réglementaires</h2>
             <p>
-              FIMO/FCO, carte de conducteur, permis et visite médicale. Un chauffeur dont une pièce est expirée ne doit
-              pas prendre la route.
+              Permis et visite médicale pour tous ; FIMO/FCO et carte de conducteur exigées seulement pour les sociétés en
+              profil « lourd ». Un chauffeur dont une pièce est expirée ne doit pas prendre la route.
             </p>
           </div>
         </div>
@@ -463,7 +480,7 @@ export default async function ConformitePage() {
                     <td>
                       {d.items.map((i) => (
                         <div key={`${d.employee_id}-${i.category}`}>
-                          {i.category} — {i.status}
+                          {categoryLabel(i.category)} — {statusLabel(i.status)}
                           <span className="muted-note"> ({i.expires_on ? formatDate(i.expires_on) : "sans échéance"})</span>
                         </div>
                       ))}

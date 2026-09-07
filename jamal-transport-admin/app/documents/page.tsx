@@ -1,17 +1,21 @@
+import { DeleteButton } from "@/components/delete-button";
 import { Plus } from "lucide-react";
-import { createDocument } from "@/app/actions";
+import { createDocument, deleteDocument } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { StatusPill } from "@/components/status-pill";
+import { StatusPill, categoryLabel, statusLabel } from "@/components/status-pill";
+import { EmptyState } from "@/components/empty-state";
+import { PendingButton } from "@/components/pending-button";
 import { formatDate, formatNumber } from "@/lib/format";
 import { getCompanyOptions, getDocuments, getSiteOptions } from "@/lib/queries";
+import { modulePageGuard } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function DocumentsPage() {
-  const documents = await getDocuments();
-  const companies = await getCompanyOptions();
-  const sites = await getSiteOptions();
+  // Écran du module Exploitation : refusé si le module n'est pas activé.
+  await modulePageGuard("exploitation");
+  const [documents, companies, sites] = await Promise.all([getDocuments(), getCompanyOptions(), getSiteOptions()]);
   const missing = documents.filter((document) => document.status === "Manquant").length;
   const expiring = documents.filter((document) => document.status === "Expire bientot").length;
   const valid = documents.filter((document) => document.status === "Valide").length;
@@ -22,8 +26,8 @@ export default async function DocumentsPage() {
 
       <section className="stat-grid">
         <StatCard label="Documents" value={formatNumber(documents.length)} tone="blue" />
-        <StatCard label="Valides" value={formatNumber(valid)} tone="green" />
-        <StatCard label="A echeance" value={formatNumber(expiring)} tone="orange" />
+        <StatCard label="Validés" value={formatNumber(valid)} tone="green" />
+        <StatCard label="À échéance" value={formatNumber(expiring)} tone="orange" />
         <StatCard label="Manquants" value={formatNumber(missing)} tone="red" />
       </section>
 
@@ -32,7 +36,7 @@ export default async function DocumentsPage() {
           <div className="panel-header">
             <div>
               <h2>Ajouter un document</h2>
-              <p>Societe, site, echeance et etat</p>
+              <p>Société, site, échéance et état</p>
             </div>
           </div>
           <form action={createDocument} className="form-grid">
@@ -41,28 +45,26 @@ export default async function DocumentsPage() {
               <input id="title" name="title" required />
             </div>
             <div className="field">
-              <label htmlFor="category">Categorie</label>
+              <label htmlFor="category">Catégorie</label>
               <select id="category" name="category" defaultValue="Administratif">
                 <option>Administratif</option>
                 <option>Social</option>
-                <option>Comptabilite</option>
-                <option>Vehicule</option>
+                <option value="Comptabilite">Comptabilité</option>
+                <option value="Vehicule">Véhicule</option>
                 <option>Sous-traitance</option>
-                <option>Operations</option>
+                <option value="Operations">Opérations</option>
               </select>
             </div>
             <div className="field">
-              <label htmlFor="status">Etat</label>
+              <label htmlFor="status">État</label>
               <select id="status" name="status" defaultValue="A classer">
-                <option>A classer</option>
-                <option>A revoir</option>
-                <option>Expire bientot</option>
-                <option>Manquant</option>
-                <option>Valide</option>
+                {["A classer", "A revoir", "Expire bientot", "Manquant", "Valide"].map((v) => (
+                  <option key={v} value={v}>{statusLabel(v)}</option>
+                ))}
               </select>
             </div>
             <div className="field">
-              <label htmlFor="company_id">Societe</label>
+              <label htmlFor="company_id">Société</label>
               <select id="company_id" name="company_id" defaultValue="">
                 <option value="">Selon le site</option>
                 {companies.map((company) => (
@@ -84,12 +86,12 @@ export default async function DocumentsPage() {
               </select>
             </div>
             <div className="field">
-              <label htmlFor="owner_type">Perimetre</label>
+              <label htmlFor="owner_type">Périmètre</label>
               <select id="owner_type" name="owner_type" defaultValue="Site">
-                <option>Societe</option>
+                <option value="Societe">Société</option>
                 <option>Site</option>
-                <option>Salarie</option>
-                <option>Vehicule</option>
+                <option value="Salarie">Salarié</option>
+                <option value="Vehicule">Véhicule</option>
                 <option>Sous-traitant</option>
                 <option>Groupe</option>
               </select>
@@ -99,7 +101,7 @@ export default async function DocumentsPage() {
               <input id="owner_name" name="owner_name" required />
             </div>
             <div className="field">
-              <label htmlFor="due_date">Echeance</label>
+              <label htmlFor="due_date">Échéance</label>
               <input id="due_date" name="due_date" type="date" />
             </div>
             <div className="field">
@@ -107,10 +109,10 @@ export default async function DocumentsPage() {
               <input id="notes" name="notes" />
             </div>
             <div className="full">
-              <button className="button" type="submit">
+              <PendingButton pendingLabel="Ajout…">
                 <Plus size={16} aria-hidden="true" />
                 Ajouter
-              </button>
+              </PendingButton>
             </div>
           </form>
         </div>
@@ -119,35 +121,48 @@ export default async function DocumentsPage() {
           <div className="panel-header">
             <div>
               <h2>Suivi documentaire</h2>
-              <p>Pieces prioritaires en haut de liste</p>
+              <p>Pièces prioritaires en haut de liste</p>
             </div>
           </div>
+          {documents.length === 0 ? (
+            <EmptyState
+              title="Aucun document suivi"
+              hint="Ajoute une pièce avec le formulaire ci-contre. Les dossiers des salariés se gèrent dans Social → Dossiers."
+              href="/social/dossiers"
+              action="Dossiers salariés"
+            />
+          ) : (
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table compact">
               <thead>
                 <tr>
                   <th>Document</th>
-                  <th>Categorie</th>
+                  <th>Catégorie</th>
                   <th>Responsable</th>
-                  <th>Echeance</th>
-                  <th>Etat</th>
+                  <th>Échéance</th>
+                  <th>État</th>
+                  <th aria-label="Actions"></th>
                 </tr>
               </thead>
               <tbody>
                 {documents.map((document) => (
                   <tr key={document.id}>
                     <td className="strong-cell">{document.title}</td>
-                    <td>{document.category}</td>
+                    <td>{categoryLabel(document.category)}</td>
                     <td>{document.owner_name}</td>
                     <td>{formatDate(document.due_date)}</td>
                     <td>
                       <StatusPill value={document.status} />
+                    </td>
+                    <td className="num">
+                      <DeleteButton action={deleteDocument} id={document.id} quoi={`le document « ${document.title} »`} />
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          )}
         </div>
       </section>
     </main>

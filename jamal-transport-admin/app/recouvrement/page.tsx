@@ -1,3 +1,4 @@
+import { financePageGuard } from "@/lib/session";
 import Link from "next/link";
 import { AlertTriangle, Mail, Save, Send } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
@@ -23,6 +24,7 @@ const LEVEL_LABEL: Record<number, string> = {
 };
 
 export default async function RecouvrementPage() {
+  await financePageGuard();
   const rows = await getReceivables();
   const summary = summarize(rows);
   const clients = await getClientTerms(rows);
@@ -273,7 +275,7 @@ export default async function RecouvrementPage() {
                           name="payment_terms_days"
                           type="number"
                           min="0"
-                          max="120"
+                          max="30"
                           step="1"
                           defaultValue={c.payment_terms_days}
                         />

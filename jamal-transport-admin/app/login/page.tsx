@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
+import Link from "next/link";
 import { Truck } from "lucide-react";
 import { login } from "./actions";
 
@@ -38,6 +39,9 @@ export default function LoginPage() {
 
         <p className="login-hint">
           Chauffeurs : vos identifiants vous ouvrent directement vos tournées du jour.
+        </p>
+        <p className="login-hint">
+          <Link href="/login/mot-de-passe-oublie">Mot de passe oublié ?</Link>
         </p>
       </form>
     </main>

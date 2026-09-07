@@ -1,15 +1,18 @@
+import { DeleteButton } from "@/components/delete-button";
 import Link from "next/link";
-import { Calculator, FolderOpen, KeyRound, Plus } from "lucide-react";
-import { createEmployee } from "@/app/actions";
+import { Calculator, FolderOpen, KeyRound, Plus, Timer } from "lucide-react";
+import { anonymizeEmployee, createEmployee, deleteEmployee, updateEmployeeStatus } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatusPill } from "@/components/status-pill";
 import { currentPeriod, formatCurrency, formatDate, formatNumber } from "@/lib/format";
 import { getAbsences, getEmployees, getPayrollVariables, getSiteOptions, getTotals } from "@/lib/queries";
 import { getDriverActivity } from "@/lib/tournees";
+import { getCurrentUser, modulePageGuard } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function SocialPage() {
+  await modulePageGuard("social");
   const totals = await getTotals();
   const employees = await getEmployees(60);
   const absences = await getAbsences();
@@ -17,22 +20,38 @@ export default async function SocialPage() {
   const sites = await getSiteOptions();
   const period = currentPeriod();
   const driverActivity = await getDriverActivity(period);
+  const user = await getCurrentUser();
+  const canSeeFinance = user?.can_see_finance ?? false;
+  const isGroupAdmin = user?.is_group_admin ?? false;
 
   return (
     <main className="page">
       <PageHeader eyebrow="RH & social" title="Personnel" />
       <p>
-        <Link href="/social/pre-paie" className="button">
-          <Calculator size={16} aria-hidden="true" />
-          Pré-paie du mois
-        </Link>{" "}
+        {/* Pré-paie : gérants seulement ; comptes chauffeurs : gérant du groupe */}
+        {canSeeFinance ? (
+          <>
+            <Link href="/social/pre-paie" className="button">
+              <Calculator size={16} aria-hidden="true" />
+              Pré-paie du mois
+            </Link>{" "}
+          </>
+        ) : null}
         <Link href="/social/dossiers" className="button secondary">
           <FolderOpen size={16} aria-hidden="true" />
           Dossiers salariés
         </Link>{" "}
-        <Link href="/social/comptes" className="button secondary">
-          <KeyRound size={16} aria-hidden="true" />
-          Comptes chauffeurs
+        {isGroupAdmin ? (
+          <>
+            <Link href="/social/comptes" className="button secondary">
+              <KeyRound size={16} aria-hidden="true" />
+              Comptes chauffeurs
+            </Link>{" "}
+          </>
+        ) : null}
+        <Link href="/social/temps-conduite" className="button secondary">
+          <Timer size={16} aria-hidden="true" />
+          Temps de conduite
         </Link>
       </p>
 
@@ -47,13 +66,13 @@ export default async function SocialPage() {
         <div className="panel">
           <div className="panel-header">
             <div>
-              <h2>Ajouter un salarie</h2>
+              <h2>Ajouter un salarié</h2>
               <p>Contrat, site et contact</p>
             </div>
           </div>
           <form action={createEmployee} className="form-grid">
             <div className="field">
-              <label htmlFor="first_name">Prenom</label>
+              <label htmlFor="first_name">Prénom</label>
               <input id="first_name" name="first_name" required />
             </div>
             <div className="field">
@@ -64,7 +83,7 @@ export default async function SocialPage() {
               <label htmlFor="role">Poste</label>
               <select id="role" name="role" defaultValue="Chauffeur livreur">
                 <option>Chauffeur livreur</option>
-                <option>Chef d'equipe</option>
+                <option value="Chef d'equipe">Chef d'équipe</option>
                 <option>Exploitant transport</option>
                 <option>Assistant administratif</option>
                 <option>Responsable site</option>
@@ -75,7 +94,7 @@ export default async function SocialPage() {
               <select id="contract_type" name="contract_type" defaultValue="CDI">
                 <option>CDI</option>
                 <option>CDD</option>
-                <option>Interim</option>
+                <option value="Interim">Intérim</option>
                 <option>Sous-traitance</option>
               </select>
             </div>
@@ -99,8 +118,23 @@ export default async function SocialPage() {
               <input id="email" name="email" type="email" />
             </div>
             <div className="field">
-              <label htmlFor="phone">Telephone</label>
+              <label htmlFor="phone">Téléphone</label>
               <input id="phone" name="phone" />
+            </div>
+            <div className="field">
+              <label htmlFor="monthly_gross_salary">Salaire brut mensuel (€)</label>
+              <input
+                id="monthly_gross_salary"
+                name="monthly_gross_salary"
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="ex: 2100 — sert au calcul des marges"
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="meal_allowance_daily">Panier repas / jour (€)</label>
+              <input id="meal_allowance_daily" name="meal_allowance_daily" type="number" step="0.01" min="0" defaultValue={0} />
             </div>
             <div className="full">
               <button className="button" type="submit">
@@ -115,17 +149,17 @@ export default async function SocialPage() {
           <div className="panel-header">
             <div>
               <h2>Absences</h2>
-              <p>Conges, arrets et traitements</p>
+              <p>Congés, arrêts et traitements</p>
             </div>
           </div>
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Salarie</th>
+                  <th>Salarié</th>
                   <th>Site</th>
-                  <th>Periode</th>
-                  <th>Etat</th>
+                  <th>Période</th>
+                  <th>État</th>
                 </tr>
               </thead>
               <tbody>
@@ -150,7 +184,7 @@ export default async function SocialPage() {
       <section className="panel">
         <div className="panel-header">
           <div>
-            <h2>Liste salaries</h2>
+            <h2>Liste salariés</h2>
             <p>Affichage des 60 premiers dossiers</p>
           </div>
         </div>
@@ -161,10 +195,11 @@ export default async function SocialPage() {
                 <th>Nom</th>
                 <th>Poste</th>
                 <th>Contrat</th>
-                <th>Societe</th>
+                <th>Société</th>
                 <th>Site</th>
                 <th>Entree</th>
-                <th>Etat</th>
+                <th>État</th>
+                <th>RGPD</th>
               </tr>
             </thead>
             <tbody>
@@ -179,7 +214,37 @@ export default async function SocialPage() {
                   <td>{employee.site_name}</td>
                   <td>{formatDate(employee.hire_date)}</td>
                   <td>
-                    <StatusPill value={employee.status} />
+                    <form action={updateEmployeeStatus} className="inline-form">
+                      <input type="hidden" name="employee_id" value={employee.id} />
+                      <StatusPill value={employee.status} />
+                      <select name="status" defaultValue={employee.status} aria-label="Changer l'état">
+                        <option>Actif</option>
+                        <option>Absence</option>
+                        <option>Sorti</option>
+                      </select>
+                      <button className="button ghost" type="submit">OK</button>
+                    </form>
+                  </td>
+                  <td>
+                    <div className="panel-actions">
+                      <a className="compact-button" href={`/api/rgpd/export?employee_id=${employee.id}`} title="Export de ses données personnelles (JSON)">
+                        Export
+                      </a>
+                      {isGroupAdmin && employee.status === "Sorti" && !employee.last_name.startsWith("anonymisé") ? (
+                        <details>
+                          <summary className="muted-note">Anonymiser</summary>
+                          <form action={anonymizeEmployee} className="inline-form">
+                            <input type="hidden" name="employee_id" value={employee.id} />
+                            <input name="confirm" placeholder="Tape ANONYMISER" aria-label="Confirmation" />
+                            <button className="compact-button" type="submit">Confirmer</button>
+                          </form>
+                          <p className="muted-note">Irréversible : identité, contacts et positions GPS effacés ; tournées et paie conservées.</p>
+                        </details>
+                      ) : null}
+                      {/* Suppression franche : refusée dès que le salarié a
+                          roulé, pointé ou reçu une variable de paie. */}
+                      <DeleteButton action={deleteEmployee} id={employee.id} quoi={`${employee.first_name} ${employee.last_name}`} />
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -192,7 +257,7 @@ export default async function SocialPage() {
         <div className="panel-header">
           <div>
             <h2>Activite tournees ({period})</h2>
-            <p>Jours, heures et km issus du module tournees — base des variables de pre-paie</p>
+            <p>Jours, heures et km issus du module tournées — base des variables de pre-paie</p>
           </div>
         </div>
         <div className="table-wrap">
@@ -201,16 +266,16 @@ export default async function SocialPage() {
               <tr>
                 <th>Chauffeur</th>
                 <th>Site</th>
-                <th>Tournees</th>
+                <th>Tournées</th>
                 <th>Km</th>
                 <th>Heures</th>
-                <th>Heures supp. estimees</th>
+                <th>Heures supp. estimées</th>
               </tr>
             </thead>
             <tbody>
               {driverActivity.length === 0 ? (
                 <tr>
-                  <td colSpan={6}>Aucune tournee affectee sur la periode</td>
+                  <td colSpan={6}>Aucune tournée affectée sur la période</td>
                 </tr>
               ) : (
                 driverActivity.map((activity) => (
@@ -240,13 +305,13 @@ export default async function SocialPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>Salarie</th>
+                <th>Salarié</th>
                 <th>Site</th>
-                <th>Periode</th>
+                <th>Période</th>
                 <th>Heures supp.</th>
                 <th>Prime</th>
                 <th>Retenue</th>
-                <th>Etat</th>
+                <th>État</th>
               </tr>
             </thead>
             <tbody>

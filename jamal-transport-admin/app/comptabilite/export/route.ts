@@ -1,12 +1,17 @@
 import { NextResponse } from "next/server";
-import { requireBackOffice } from "@/lib/session";
+import { requireFinance } from "@/lib/session";
 import { buildAccountingExport } from "@/lib/accounting-export";
 import { getCompanyThresholds } from "@/lib/analytics";
 import { csvNumber, currentPeriod, toCsv } from "@/lib/format";
 
 /** Export CSV du dossier mensuel — fichier à transmettre au cabinet comptable. */
 export async function GET(request: Request) {
-  await requireBackOffice();
+  // Accès refusé → 403 propre plutôt qu'une erreur 500
+  try {
+    await requireFinance();
+  } catch {
+    return NextResponse.json({ error: "Accès refusé" }, { status: 403 });
+  }
   const { searchParams } = new URL(request.url);
 
   const raw = searchParams.get("period") ?? "";

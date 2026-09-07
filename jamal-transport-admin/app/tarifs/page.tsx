@@ -1,3 +1,4 @@
+import { financePageGuard } from "@/lib/session";
 import { Save } from "lucide-react";
 import { savePricingProfile } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
@@ -8,6 +9,7 @@ import { computeMissionPrice, getPricingProfiles } from "@/lib/pricing";
 export const dynamic = "force-dynamic";
 
 export default async function PricingPage() {
+  await financePageGuard();
   const companies = await getCompanyOptions();
   const profiles = await getPricingProfiles();
 
@@ -41,7 +43,7 @@ export default async function PricingPage() {
                 <input type="hidden" name="company_id" value={company.id} />
                 <div className="field">
                   <label htmlFor={`base_${company.id}`}>Frais fixes / mission (€)</label>
-                  <input id={`base_${company.id}`} name="base_fee" type="number" step="1" min="0" defaultValue={p?.base_fee ?? 50} />
+                  <input id={`base_${company.id}`} name="base_fee" type="number" step="0.01" min="0" defaultValue={p?.base_fee ?? 50} />
                 </div>
                 <div className="field">
                   <label htmlFor={`km_${company.id}`}>Tarif au km (€/km)</label>
@@ -49,7 +51,7 @@ export default async function PricingPage() {
                 </div>
                 <div className="field">
                   <label htmlFor={`adr_${company.id}`}>Majoration ADR (%)</label>
-                  <input id={`adr_${company.id}`} name="adr_surcharge_pct" type="number" step="1" min="0" defaultValue={p?.adr_surcharge_pct ?? 15} />
+                  <input id={`adr_${company.id}`} name="adr_surcharge_pct" type="number" step="0.1" min="0" defaultValue={p?.adr_surcharge_pct ?? 15} />
                 </div>
                 <div className="field">
                   <label htmlFor={`urg_${company.id}`}>Multiplicateur urgence</label>

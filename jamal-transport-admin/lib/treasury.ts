@@ -3,12 +3,24 @@
  *
  * Lien avec la facturation : chaque facture non payée devient un encaissement
  * prévisionnel « auto » à échéance (due_date, sinon émission + 30 j). Quand la
- * facture passe « Payée », l'encaissement réel est créé en trésorerie et une
- * écriture Recette part en comptabilité (voir app/facturation/actions.ts).
+ * facture est encaissée (« Encaisser », fonction SQL mark_invoice_paid),
+ * l'encaissement réel est créé en trésorerie et une écriture Recette part en
+ * comptabilité, en une seule transaction (voir app/facturation/actions.ts).
+ *
+ * Périmètre : comptes et mouvements sont globaux à l'espace (pas de société).
  */
 
-import { supa, unwrap } from "@/lib/db";
+import { unwrap } from "@/lib/db";
+import { scopedSupa } from "@/lib/scope";
 import { getWorkspace } from "@/lib/workspace";
+import { todayParis } from "@/lib/format";
+
+/** Ajoute N jours à une date yyyy-mm-dd (arithmétique UTC, sans fuseau). */
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 export type CashAccount = {
   id: string;
@@ -54,7 +66,7 @@ export const CASH_CATEGORIES_OUT = [
 export async function getCashAccounts(): Promise<CashAccount[]> {
   const ws = await getWorkspace();
   const rows = unwrap<any[]>(
-    await supa().from("cash_accounts").select("*").eq("workspace", ws),
+    await (await scopedSupa()).from("cash_accounts").select("*").eq("workspace", ws),
     "cash accounts"
   );
   return rows.sort((a, b) => b.is_default - a.is_default || a.name.localeCompare(b.name));
@@ -63,7 +75,7 @@ export async function getCashAccounts(): Promise<CashAccount[]> {
 export async function getCashTransactions(limit = 60): Promise<CashTransaction[]> {
   const ws = await getWorkspace();
   const rows = unwrap<any[]>(
-    await supa()
+    await (await scopedSupa())
       .from("cash_transactions")
       .select("*, cash_accounts(name)")
       .eq("workspace", ws)
@@ -77,15 +89,20 @@ export async function getCashTransactions(limit = 60): Promise<CashTransaction[]
 /** Prévisions : manuelles (table) + automatiques (factures non payées). */
 export async function getForecast(): Promise<ForecastItem[]> {
   const ws = await getWorkspace();
-  const s = supa();
+  const s = (await scopedSupa());
 
   const [manualRes, invoicesRes] = await Promise.all([
     s.from("cash_forecast").select("*").eq("workspace", ws).eq("done", 0),
+    // Factures envoyées seulement : un avoir n'est pas un encaissement à
+    // attendre (le remboursement éventuel se saisit à la main).
     s
       .from("invoices")
       .select("id, invoice_number, client_name, total_ttc, issue_date, due_date, status")
       .eq("workspace", ws)
-      .eq("status", "Envoyee"),
+      .eq("status", "Envoyee")
+      .eq("kind", "facture")
+      .order("due_date", { ascending: true, nullsFirst: false })
+      .limit(500),
   ]);
 
   const manual = unwrap<any[]>(manualRes, "cash forecast").map((f) => ({
@@ -98,11 +115,7 @@ export async function getForecast(): Promise<ForecastItem[]> {
   }));
 
   const fromInvoices = unwrap<any[]>(invoicesRes, "invoice forecast").map((inv) => {
-    const fallback = inv.issue_date
-      ? new Date(new Date(`${inv.issue_date}T00:00:00`).getTime() + 30 * 86400000)
-          .toISOString()
-          .slice(0, 10)
-      : new Date().toISOString().slice(0, 10);
+    const fallback = inv.issue_date ? addDaysIso(inv.issue_date, 30) : todayParis();
     return {
       id: `inv-${inv.id}`,
       label: `Facture ${inv.invoice_number} · ${inv.client_name ?? "client"}`,
@@ -131,7 +144,7 @@ export function treasurySummary(
 ): TreasurySummary {
   const totalBalance = accounts.reduce((s, a) => s + a.balance, 0);
   const ofMonth = transactions.filter((t) => t.date.startsWith(month));
-  const horizon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const horizon = addDaysIso(todayParis(), 30);
   const upcoming = forecast.filter((f) => f.expected_date <= horizon);
   return {
     total_balance: totalBalance,
@@ -150,8 +163,8 @@ export type WeeklyBucket = {
 
 /** Projection sur 13 semaines à partir du solde actuel et des prévisions. */
 export function weeklyProjection(accounts: CashAccount[], forecast: ForecastItem[]): WeeklyBucket[] {
-  const now = new Date();
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  // Jour calendaire parisien, manipulé en UTC pour l'arithmétique
+  const start = new Date(`${todayParis()}T00:00:00Z`);
   const dow = start.getUTCDay() === 0 ? 7 : start.getUTCDay();
   start.setUTCDate(start.getUTCDate() - dow + 1); // lundi (UTC) de la semaine courante
 

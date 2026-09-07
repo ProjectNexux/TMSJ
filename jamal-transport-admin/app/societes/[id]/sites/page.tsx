@@ -13,11 +13,10 @@ export default async function CompanySitesPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = await getCompanyById(id);
+  const [company, sites] = await Promise.all([getCompanyById(id), getSitesByCompany(id)]);
   if (!company) notFound();
-  const sites = await getSitesByCompany(id);
 
-  const totalRoutes = sites.reduce((sum, s) => sum + (s.monthly_routes ?? 0), 0);
+  const totalRoutes = sites.reduce((sum, s) => sum + (s.routes_month ?? 0), 0);
   const totalVehicles = sites.reduce((sum, s) => sum + (s.actual_vehicles ?? 0), 0);
   const totalEmployees = sites.reduce((sum, s) => sum + (s.actual_employees ?? 0), 0);
   const totalIncidents = sites.reduce((sum, s) => sum + (s.incidents ?? 0), 0);
@@ -28,15 +27,15 @@ export default async function CompanySitesPage({
 
       <section className="stat-grid">
         <StatCard label="Sites" value={formatNumber(sites.length)} tone="blue" />
-        <StatCard label="Tournees / mois" value={formatNumber(totalRoutes)} tone="green" />
-        <StatCard label="Vehicules" value={formatNumber(totalVehicles)} tone="orange" />
+        <StatCard label={`Tournees ${company.period}`} value={formatNumber(totalRoutes)} tone="green" />
+        <StatCard label="Véhicules" value={formatNumber(totalVehicles)} tone="orange" />
         <StatCard label="Incidents (M)" value={formatNumber(totalIncidents)} tone="red" />
       </section>
 
       <section className="panel">
         <div className="panel-header">
           <div>
-            <h2>Repartition operationnelle</h2>
+            <h2>Répartition operationnelle</h2>
             <p>{sites.length} site{sites.length > 1 ? "s" : ""} pour {company.name}</p>
           </div>
         </div>
@@ -48,12 +47,13 @@ export default async function CompanySitesPage({
                   <th>Site</th>
                   <th>Region</th>
                   <th>Mode</th>
-                  <th>Tournees</th>
-                  <th>Vehicules</th>
-                  <th>Salaries</th>
+                  <th>Tournees ({company.period})</th>
+                  <th>Réalisées</th>
+                  <th>Véhicules</th>
+                  <th>Salariés</th>
                   <th>Sous-traitants</th>
                   <th>Incidents</th>
-                  <th>Ponctualite</th>
+                  <th>Taux de réalisation</th>
                 </tr>
               </thead>
               <tbody>
@@ -64,12 +64,13 @@ export default async function CompanySitesPage({
                     <td>
                       <StatusPill value={site.mode === "Sous-traitance pilotee" ? "A revoir" : "Actif"} />
                     </td>
-                    <td>{formatNumber(site.monthly_routes)}</td>
+                    <td>{formatNumber(site.routes_month)}</td>
+                    <td>{formatNumber(site.completed_routes)}</td>
                     <td>{formatNumber(site.actual_vehicles)}</td>
                     <td>{formatNumber(site.actual_employees)}</td>
                     <td>{formatNumber(site.contractor_count)}</td>
                     <td>{formatNumber(site.incidents)}</td>
-                    <td>{pct(site.on_time_rate)}</td>
+                    <td>{site.completion_pct === null ? "—" : pct(site.completion_pct)}</td>
                   </tr>
                 ))}
               </tbody>

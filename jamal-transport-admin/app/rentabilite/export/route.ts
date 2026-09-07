@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireBackOffice } from "@/lib/session";
+import { requireFinance } from "@/lib/session";
 import { getAnalytics, getCompanyThresholds, isRangeKey, resolveRange, type AnalyticsRow } from "@/lib/analytics";
 import { csvNumber, todayParis, toCsv } from "@/lib/format";
 
@@ -8,7 +8,12 @@ type AxisParam = (typeof AXES)[number];
 
 /** Export CSV de l'analyse de rentabilité, axe par axe. */
 export async function GET(request: Request) {
-  await requireBackOffice();
+  // Accès refusé → 403 propre plutôt qu'une erreur 500
+  try {
+    await requireFinance();
+  } catch {
+    return NextResponse.json({ error: "Accès refusé" }, { status: 403 });
+  }
   const { searchParams } = new URL(request.url);
 
   const rangeParam = searchParams.get("periode") ?? "mois";

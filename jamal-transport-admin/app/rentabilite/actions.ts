@@ -1,8 +1,9 @@
 "use server";
 
+import { guard } from "@/lib/action-guard";
 import { revalidatePath } from "next/cache";
 import { supa } from "@/lib/db";
-import { requireBackOffice } from "@/lib/session";
+import { requireGroupAdmin } from "@/lib/session";
 import { logAudit } from "@/lib/audit";
 
 /**
@@ -14,8 +15,8 @@ import { logAudit } from "@/lib/audit";
  * le seul référentiel partagé, comme les sites. Le seuil est donc lui aussi
  * commun, ce qui est voulu : c'est un paramètre de la société, pas de l'activité.
  */
-export async function saveMarginThreshold(formData: FormData) {
-  await requireBackOffice();
+export const saveMarginThreshold = guard(async function saveMarginThreshold(formData: FormData) {
+  await requireGroupAdmin();
 
   const companyId = String(formData.get("company_id") ?? "").trim();
   if (!companyId) throw new Error("Société manquante.");
@@ -44,4 +45,4 @@ export async function saveMarginThreshold(formData: FormData) {
 
   revalidatePath("/rentabilite");
   revalidatePath("/");
-}
+});

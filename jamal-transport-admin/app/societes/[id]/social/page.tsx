@@ -21,13 +21,14 @@ export default async function CompanySocialPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = await getCompanyById(id);
+  const [company, employees, absences, payroll, sites] = await Promise.all([
+    getCompanyById(id),
+    getEmployeesByCompany(id),
+    getAbsencesByCompany(id),
+    getPayrollVariablesByCompany(id),
+    getSiteOptionsByCompany(id),
+  ]);
   if (!company) notFound();
-
-  const employees = await getEmployeesByCompany(id);
-  const absences = await getAbsencesByCompany(id);
-  const payroll = await getPayrollVariablesByCompany(id);
-  const sites = await getSiteOptionsByCompany(id);
 
   return (
     <main className="page">
@@ -44,13 +45,13 @@ export default async function CompanySocialPage({
         <div className="panel">
           <div className="panel-header">
             <div>
-              <h2>Ajouter un salarie</h2>
+              <h2>Ajouter un salarié</h2>
               <p>Affecte exclusivement a {company.name}</p>
             </div>
           </div>
           <form action={createEmployee} className="form-grid">
             <div className="field">
-              <label htmlFor="first_name">Prenom</label>
+              <label htmlFor="first_name">Prénom</label>
               <input id="first_name" name="first_name" required />
             </div>
             <div className="field">
@@ -61,7 +62,7 @@ export default async function CompanySocialPage({
               <label htmlFor="role">Poste</label>
               <select id="role" name="role" defaultValue="Chauffeur livreur">
                 <option>Chauffeur livreur</option>
-                <option>Chef d&apos;equipe</option>
+                <option value="Chef d'equipe">Chef d&apos;équipe</option>
                 <option>Exploitant transport</option>
                 <option>Assistant administratif</option>
                 <option>Responsable site</option>
@@ -72,7 +73,7 @@ export default async function CompanySocialPage({
               <select id="contract_type" name="contract_type" defaultValue="CDI">
                 <option>CDI</option>
                 <option>CDD</option>
-                <option>Interim</option>
+                <option value="Interim">Intérim</option>
                 <option>Sous-traitance</option>
               </select>
             </div>
@@ -95,7 +96,7 @@ export default async function CompanySocialPage({
               <input id="email" name="email" type="email" />
             </div>
             <div className="field">
-              <label htmlFor="phone">Telephone</label>
+              <label htmlFor="phone">Téléphone</label>
               <input id="phone" name="phone" />
             </div>
             <input type="hidden" name="redirect_to" value={`/societes/${id}/social`} />
@@ -120,10 +121,10 @@ export default async function CompanySocialPage({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Salarie</th>
+                    <th>Salarié</th>
                     <th>Site</th>
-                    <th>Periode</th>
-                    <th>Etat</th>
+                    <th>Période</th>
+                    <th>État</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -143,7 +144,7 @@ export default async function CompanySocialPage({
               </table>
             </div>
           ) : (
-            <p className="muted" style={{ fontSize: 14 }}>Aucune absence enregistree.</p>
+            <p className="muted" style={{ fontSize: 14 }}>Aucune absence enregistrée.</p>
           )}
         </div>
       </section>
@@ -151,7 +152,7 @@ export default async function CompanySocialPage({
       <section className="panel">
         <div className="panel-header">
           <div>
-            <h2>Salaries</h2>
+            <h2>Salariés</h2>
             <p>Effectif {company.name}</p>
           </div>
         </div>
@@ -165,7 +166,7 @@ export default async function CompanySocialPage({
                   <th>Contrat</th>
                   <th>Site</th>
                   <th>Entree</th>
-                  <th>Etat</th>
+                  <th>État</th>
                 </tr>
               </thead>
               <tbody>
@@ -187,7 +188,7 @@ export default async function CompanySocialPage({
             </table>
           </div>
         ) : (
-          <p className="muted" style={{ fontSize: 14 }}>Aucun salarie pour cette societe.</p>
+          <p className="muted" style={{ fontSize: 14 }}>Aucun salarié pour cette société.</p>
         )}
       </section>
 
@@ -203,13 +204,13 @@ export default async function CompanySocialPage({
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Salarie</th>
+                  <th>Salarié</th>
                   <th>Site</th>
-                  <th>Periode</th>
+                  <th>Période</th>
                   <th>Heures supp.</th>
                   <th>Prime</th>
                   <th>Retenue</th>
-                  <th>Etat</th>
+                  <th>État</th>
                 </tr>
               </thead>
               <tbody>

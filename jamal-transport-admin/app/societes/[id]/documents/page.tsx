@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { createDocument } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { StatusPill } from "@/components/status-pill";
+import { StatusPill, categoryLabel, statusLabel } from "@/components/status-pill";
 import { formatDate, formatNumber } from "@/lib/format";
 import {
   getCompanyById,
@@ -19,11 +19,8 @@ export default async function CompanyDocumentsPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = await getCompanyById(id);
+  const [company, documents, sites] = await Promise.all([getCompanyById(id), getDocumentsByCompanyFull(id), getSiteOptionsByCompany(id)]);
   if (!company) notFound();
-
-  const documents = await getDocumentsByCompanyFull(id);
-  const sites = await getSiteOptionsByCompany(id);
   const missing = documents.filter((d) => d.status === "Manquant").length;
   const expiring = documents.filter((d) => d.status === "Expire bientot").length;
   const valid = documents.filter((d) => d.status === "Valide").length;
@@ -34,8 +31,8 @@ export default async function CompanyDocumentsPage({
 
       <section className="stat-grid">
         <StatCard label="Documents" value={formatNumber(documents.length)} tone="blue" />
-        <StatCard label="Valides" value={formatNumber(valid)} tone="green" />
-        <StatCard label="A echeance" value={formatNumber(expiring)} tone="orange" />
+        <StatCard label="Validés" value={formatNumber(valid)} tone="green" />
+        <StatCard label="À échéance" value={formatNumber(expiring)} tone="orange" />
         <StatCard label="Manquants" value={formatNumber(missing)} tone="red" />
       </section>
 
@@ -55,24 +52,22 @@ export default async function CompanyDocumentsPage({
               <input id="title" name="title" required />
             </div>
             <div className="field">
-              <label htmlFor="category">Categorie</label>
+              <label htmlFor="category">Catégorie</label>
               <select id="category" name="category" defaultValue="Administratif">
                 <option>Administratif</option>
                 <option>Social</option>
-                <option>Comptabilite</option>
-                <option>Vehicule</option>
+                <option value="Comptabilite">Comptabilité</option>
+                <option value="Vehicule">Véhicule</option>
                 <option>Sous-traitance</option>
-                <option>Operations</option>
+                <option value="Operations">Opérations</option>
               </select>
             </div>
             <div className="field">
-              <label htmlFor="status">Etat</label>
+              <label htmlFor="status">État</label>
               <select id="status" name="status" defaultValue="A classer">
-                <option>A classer</option>
-                <option>A revoir</option>
-                <option>Expire bientot</option>
-                <option>Manquant</option>
-                <option>Valide</option>
+                {["A classer", "A revoir", "Expire bientot", "Manquant", "Valide"].map((v) => (
+                  <option key={v} value={v}>{statusLabel(v)}</option>
+                ))}
               </select>
             </div>
             <div className="field">
@@ -87,12 +82,12 @@ export default async function CompanyDocumentsPage({
               </select>
             </div>
             <div className="field">
-              <label htmlFor="owner_type">Perimetre</label>
+              <label htmlFor="owner_type">Périmètre</label>
               <select id="owner_type" name="owner_type" defaultValue="Site">
-                <option>Societe</option>
+                <option value="Societe">Société</option>
                 <option>Site</option>
-                <option>Salarie</option>
-                <option>Vehicule</option>
+                <option value="Salarie">Salarié</option>
+                <option value="Vehicule">Véhicule</option>
                 <option>Sous-traitant</option>
                 <option>Groupe</option>
               </select>
@@ -102,7 +97,7 @@ export default async function CompanyDocumentsPage({
               <input id="owner_name" name="owner_name" required />
             </div>
             <div className="field">
-              <label htmlFor="due_date">Echeance</label>
+              <label htmlFor="due_date">Échéance</label>
               <input id="due_date" name="due_date" type="date" />
             </div>
             <div className="field">
@@ -131,18 +126,18 @@ export default async function CompanyDocumentsPage({
                 <thead>
                   <tr>
                     <th>Document</th>
-                    <th>Categorie</th>
+                    <th>Catégorie</th>
                     <th>Responsable</th>
                     <th>Site</th>
-                    <th>Echeance</th>
-                    <th>Etat</th>
+                    <th>Échéance</th>
+                    <th>État</th>
                   </tr>
                 </thead>
                 <tbody>
                   {documents.map((document) => (
                     <tr key={document.id}>
                       <td className="strong-cell">{document.title}</td>
-                      <td>{document.category}</td>
+                      <td>{categoryLabel(document.category)}</td>
                       <td>{document.owner_name}</td>
                       <td>{document.site_name ?? "Tous"}</td>
                       <td>{formatDate(document.due_date)}</td>

@@ -1,9 +1,10 @@
 import { notFound } from "next/navigation";
+import { financePageGuard } from "@/lib/session";
 import { Plus } from "lucide-react";
 import { createLedgerEntry } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { StatusPill } from "@/components/status-pill";
+import { StatusPill, statusLabel } from "@/components/status-pill";
 import { formatCurrency, formatDate, formatNumber, currentPeriod } from "@/lib/format";
 import {
   getCompanyById,
@@ -18,33 +19,34 @@ export default async function CompanyAccountingPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  await financePageGuard();
   const { id } = await params;
-  const company = await getCompanyById(id);
+  const [company, entries, sites] = await Promise.all([getCompanyById(id), getLedgerByCompanyFull(id), getSiteOptionsByCompany(id)]);
   if (!company) notFound();
 
-  const entries = await getLedgerByCompanyFull(id);
-  const sites = await getSiteOptionsByCompany(id);
-  const revenues = entries.filter((e) => e.type === "Recette").reduce((s, e) => s + e.amount, 0);
-  const expenses = entries.filter((e) => e.type === "Depense").reduce((s, e) => s + e.amount, 0);
+  // Totaux du mois courant, agrégés en SQL (ledger_totals) — même chiffre que
+  // le hub et le tableau de bord société.
+  const revenues = company.revenue;
+  const expenses = company.expenses;
   const pending = entries.filter((e) => !["Pret", "Envoye comptable", "Paye"].includes(e.status)).length;
   const solde = revenues - expenses;
 
   return (
     <main className="page">
-      <PageHeader eyebrow={company.name} title="Comptabilite" />
+      <PageHeader eyebrow={company.name} title="Comptabilité" />
 
       <section className="stat-grid">
-        <StatCard label="Recettes" value={formatCurrency(revenues)} tone="green" />
-        <StatCard label="Depenses" value={formatCurrency(expenses)} tone="red" />
-        <StatCard label="Solde" value={formatCurrency(solde)} tone="blue" />
-        <StatCard label="A traiter" value={formatNumber(pending)} tone="orange" />
+        <StatCard label="Recettes" value={formatCurrency(revenues)} detail={`Période ${company.period}`} tone="green" />
+        <StatCard label="Dépenses" value={formatCurrency(expenses)} detail={`Période ${company.period}`} tone="red" />
+        <StatCard label="Solde" value={formatCurrency(solde)} detail={`Période ${company.period}`} tone="blue" />
+        <StatCard label="À traiter" value={formatNumber(pending)} tone="orange" />
       </section>
 
       <section className="grid-2">
         <div className="panel">
           <div className="panel-header">
             <div>
-              <h2>Ajouter une piece</h2>
+              <h2>Ajouter une pièce</h2>
               <p>Ventilation interne — {company.name}</p>
             </div>
           </div>
@@ -52,13 +54,13 @@ export default async function CompanyAccountingPage({
             <input type="hidden" name="company_id" value={id} />
             <input type="hidden" name="redirect_to" value={`/societes/${id}/comptabilite`} />
             <div className="field full">
-              <label htmlFor="label">Libelle</label>
+              <label htmlFor="label">Libellé</label>
               <input id="label" name="label" required />
             </div>
             <div className="field">
               <label htmlFor="type">Type</label>
               <select id="type" name="type" defaultValue="Depense">
-                <option>Depense</option>
+                <option value="Depense">Dépense</option>
                 <option>Recette</option>
               </select>
             </div>
@@ -76,13 +78,13 @@ export default async function CompanyAccountingPage({
               </select>
             </div>
             <div className="field">
-              <label htmlFor="period">Periode</label>
+              <label htmlFor="period">Période</label>
               <input id="period" name="period" defaultValue={currentPeriod()} required />
             </div>
             <div className="field">
               <label htmlFor="site_id">Site</label>
               <select id="site_id" name="site_id" defaultValue="">
-                <option value="">Societe seulement</option>
+                <option value="">Société seulement</option>
                 {sites.map((site) => (
                   <option key={site.id} value={site.id}>
                     {site.label}
@@ -91,17 +93,15 @@ export default async function CompanyAccountingPage({
               </select>
             </div>
             <div className="field">
-              <label htmlFor="status">Etat</label>
+              <label htmlFor="status">État</label>
               <select id="status" name="status" defaultValue="A classer">
-                <option>A classer</option>
-                <option>A valider</option>
-                <option>Pret</option>
-                <option>Envoye comptable</option>
-                <option>Paye</option>
+                {["A classer", "A valider", "Pret", "Envoye comptable", "Paye"].map((v) => (
+                  <option key={v} value={v}>{statusLabel(v)}</option>
+                ))}
               </select>
             </div>
             <div className="field">
-              <label htmlFor="due_date">Echeance</label>
+              <label htmlFor="due_date">Échéance</label>
               <input id="due_date" name="due_date" type="date" />
             </div>
             <div className="full">
@@ -125,12 +125,12 @@ export default async function CompanyAccountingPage({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Libelle</th>
+                    <th>Libellé</th>
                     <th>Type</th>
                     <th>Site</th>
                     <th>Montant</th>
-                    <th>Echeance</th>
-                    <th>Etat</th>
+                    <th>Échéance</th>
+                    <th>État</th>
                   </tr>
                 </thead>
                 <tbody>

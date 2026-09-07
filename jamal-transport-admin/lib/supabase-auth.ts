@@ -9,6 +9,8 @@
  */
 
 import { createServerClient } from "@supabase/ssr";
+import type { User } from "@supabase/supabase-js";
+import { cache } from "react";
 import { cookies } from "next/headers";
 
 function publicKey() {
@@ -36,3 +38,17 @@ export async function createSupabaseServerClient() {
     },
   });
 }
+
+/**
+ * Utilisateur authentifié de la requête courante, mémoïsé : `getUser()`
+ * valide le JWT auprès de Supabase (un aller-retour réseau) — on ne le fait
+ * qu'une fois par requête, même si le périmètre, le layout et la page le
+ * demandent chacun de leur côté.
+ */
+export const currentAuthUser = cache(async (): Promise<User | null> => {
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  return user;
+});

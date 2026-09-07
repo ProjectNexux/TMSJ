@@ -15,7 +15,8 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const PUBLIC_PREFIXES = ["/login", "/suivi"];
+// /vendor : fichiers statiques embarqués (Leaflet), servis sans session.
+const PUBLIC_PREFIXES = ["/login", "/suivi", "/auth", "/api/suivi", "/api/cron", "/vendor"];
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({ request });
@@ -54,15 +55,43 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (pathname.startsWith("/suivi") || isSignOut) return response;
+  // Pages publiques par nature (suivi client) ou de transition (liens email,
+  // définition du mot de passe, déconnexion) : jamais redirigées.
+  // /api/cron est protégé par son propre secret (lib/cron-auth.ts), pas par une session.
+  if (
+    pathname.startsWith("/suivi") ||
+    pathname.startsWith("/api/suivi") ||
+    pathname.startsWith("/api/cron") ||
+    pathname.startsWith("/auth") ||
+    pathname.startsWith("/vendor") ||
+    isSignOut
+  )
+    return response;
 
   if (!user) {
     return isLoginPage ? response : NextResponse.redirect(new URL("/login", request.url));
   }
 
   // Rôle lu dans app_metadata : non modifiable par l'utilisateur
-  const role = (user.app_metadata as { app_role?: string } | undefined)?.app_role;
-  const isDriver = role === "chauffeur";
+  const meta = (user.app_metadata ?? {}) as { app_role?: string; company_id?: string; site_id?: string };
+  const rawRole = meta.app_role;
+  const isDriver = rawRole === "chauffeur";
+  // Moindre privilège : un compte SANS rôle configuré n'entre nulle part.
+  // Périmètre incomplet = aucun accès (fail-closed) — même règle que
+  // readScope() (lib/workspace.ts) : un gérant de société sans société ou un
+  // chef de site sans site est traité comme un compte sans rôle.
+  const hasRole =
+    ["chauffeur", "gerant_societe", "chef_site", "gerant_groupe", "back_office"].includes(rawRole ?? "") &&
+    !(rawRole === "gerant_societe" && !meta.company_id) &&
+    !(rawRole === "chef_site" && !meta.site_id);
+  if (!hasRole) {
+    return pathname.startsWith("/compte-en-attente")
+      ? response
+      : NextResponse.redirect(new URL("/compte-en-attente", request.url));
+  }
+  if (pathname.startsWith("/compte-en-attente")) {
+    return NextResponse.redirect(new URL(isDriver ? "/chauffeur" : "/", request.url));
+  }
 
   if (isLoginPage) {
     return NextResponse.redirect(new URL(isDriver ? "/chauffeur" : "/", request.url));

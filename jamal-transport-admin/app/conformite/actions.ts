@@ -1,16 +1,43 @@
 "use server";
 
+import { guard } from "@/lib/action-guard";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { supa } from "@/lib/db";
-import { getWorkspace } from "@/lib/workspace";
-import { requireBackOffice } from "@/lib/session";
+import { getScope, getWorkspace, type Scope } from "@/lib/workspace";
+import { requireModule } from "@/lib/session";
+import { assertInScope, findInScope } from "@/lib/scope";
 import { logAudit } from "@/lib/audit";
+import { flashSuccess } from "@/lib/flash";
 import { ATTESTATION_KINDS, LICENCE_KINDS } from "@/lib/conformite";
 
 function value(formData: FormData, key: string) {
   const raw = formData.get(key);
   return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+/**
+ * `date` + N mois, jour borné au dernier jour du mois cible : 31/08 + 6 mois
+ * = 28/02 (et non 03/03 comme le ferait setUTCMonth qui déborde).
+ * Testée par /tmp/stack/tests/unit_payroll.js (copie de la fonction).
+ */
+function addMonthsClamped(date: string, months: number): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const target = new Date(Date.UTC(y, m - 1 + months, 1));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  target.setUTCDate(Math.min(d, lastDay));
+  return target.toISOString().slice(0, 10);
+}
+
+/**
+ * Une société n'a pas de colonne workspace : le périmètre se vérifie sur
+ * l'id (gérant de société / chef de site = sa société uniquement).
+ */
+async function companyInScope(companyId: string, scope: Scope) {
+  const { data: company } = await supa().from("companies").select("id, name").eq("id", companyId).maybeSingle();
+  if (!company) throw new Error("Société introuvable.");
+  assertInScope(scope, { company_id: companyId });
+  return company as { id: string; name: string };
 }
 
 /** Date ISO stricte — évite d'écrire n'importe quoi dans une colonne texte. */
@@ -22,15 +49,15 @@ function dateValue(formData: FormData, key: string): string | null {
 }
 
 /** Enregistre ou met à jour la licence de transport d'une société. */
-export async function saveLicence(formData: FormData) {
-  await requireBackOffice();
+export const saveLicence = guard(async function saveLicence(formData: FormData) {
+  await requireModule("conformite");
   const ws = await getWorkspace();
+  const scope = await getScope();
   const s = supa();
 
   const companyId = value(formData, "company_id");
   if (!companyId) throw new Error("Société manquante.");
-  const { data: company } = await s.from("companies").select("id, name").eq("id", companyId).maybeSingle();
-  if (!company) throw new Error("Société introuvable.");
+  const company = await companyInScope(companyId, scope);
 
   const kind = value(formData, "kind") ?? "Marchandises";
   if (!(LICENCE_KINDS as readonly string[]).includes(kind)) throw new Error("Type de licence invalide.");
@@ -52,8 +79,9 @@ export async function saveLicence(formData: FormData) {
   // date d'échéance créait une seconde licence et laissait l'ancienne, expirée,
   // alerter indéfiniment dans le centre de notifications.
   const explicitId = value(formData, "id");
+  // Une licence désignée par id doit appartenir à la société en question (et donc au périmètre).
   const { data: existing } = explicitId
-    ? await s.from("transport_licences").select("id").eq("id", explicitId).eq("workspace", ws).maybeSingle()
+    ? await s.from("transport_licences").select("id").eq("id", explicitId).eq("workspace", ws).eq("company_id", companyId).maybeSingle()
     : await s
         .from("transport_licences")
         .select("id")
@@ -76,18 +104,20 @@ export async function saveLicence(formData: FormData) {
   );
   revalidatePath("/conformite");
   revalidatePath("/notifications");
-}
+});
 
 /**
  * Copie conforme d'un véhicule : c'est le document qui autorise CE camion à
  * rouler sous la licence de l'entreprise. Il doit être à bord en permanence.
  */
-export async function saveVehicleLotiCopy(formData: FormData) {
-  await requireBackOffice();
+export const saveVehicleLotiCopy = guard(async function saveVehicleLotiCopy(formData: FormData) {
+  await requireModule("conformite");
   const ws = await getWorkspace();
+  const scope = await getScope();
 
   const vehicleId = value(formData, "vehicle_id");
   if (!vehicleId) throw new Error("Véhicule manquant.");
+  if (!(await findInScope("vehicles", vehicleId, ws, scope))) throw new Error("Véhicule introuvable ou hors de ton périmètre.");
 
   const { data, error } = await supa()
     .from("vehicles")
@@ -105,7 +135,7 @@ export async function saveVehicleLotiCopy(formData: FormData) {
   await logAudit("conformite", "vehicles", vehicleId, `Copie conforme mise à jour · ${data.plate}`);
   revalidatePath("/conformite");
   revalidatePath("/vehicules");
-}
+});
 
 /**
  * Enregistrement en série des copies conformes d'une société.
@@ -116,15 +146,15 @@ export async function saveVehicleLotiCopy(formData: FormData) {
  * aux véhicules qui n'en ont pas encore. On refuse d'écraser une copie déjà
  * saisie, et on plafonne à ce que la licence autorise si le nombre est connu.
  */
-export async function assignLotiCopies(formData: FormData) {
-  await requireBackOffice();
+export const assignLotiCopies = guard(async function assignLotiCopies(formData: FormData) {
+  await requireModule("conformite");
   const ws = await getWorkspace();
+  const scope = await getScope();
   const s = supa();
 
   const companyId = value(formData, "company_id");
   if (!companyId) throw new Error("Société manquante.");
-  const { data: company } = await s.from("companies").select("id, name").eq("id", companyId).maybeSingle();
-  if (!company) throw new Error("Société introuvable.");
+  const company = await companyInScope(companyId, scope);
 
   const prefix = (value(formData, "prefix") ?? "CC").slice(0, 24);
   if (!/^[A-Za-z0-9\/\-. ]+$/.test(prefix)) throw new Error("Préfixe invalide.");
@@ -140,13 +170,16 @@ export async function assignLotiCopies(formData: FormData) {
   const maxCopies = maxRaw ? Math.max(1, Math.min(999, Math.round(Number(maxRaw)))) : null;
   if (maxRaw && !Number.isFinite(Number(maxRaw))) throw new Error("Nombre de copies invalide.");
 
-  // Véhicules en service, sans copie conforme, dans cette société et cet espace.
-  const { data: targets, error: readError } = await s
+  // Véhicules en service, sans copie conforme, dans cette société et cet espace
+  // (un chef de site : ceux de son site seulement).
+  let targetsQuery = s
     .from("vehicles")
     .select("id, plate")
     .eq("workspace", ws)
     .eq("company_id", companyId)
-    .in("status", ["Actif", "Maintenance"])
+    .in("status", ["Actif", "Maintenance"]);
+  if (scope.role === "chef_site" && scope.site_id) targetsQuery = targetsQuery.eq("site_id", scope.site_id);
+  const { data: targets, error: readError } = await targetsQuery
     .is("loti_copy_number", null)
     .order("plate", { ascending: true });
   if (readError) throw new Error(`Supabase [lecture véhicules]: ${readError.message}`);
@@ -181,42 +214,62 @@ export async function assignLotiCopies(formData: FormData) {
   revalidatePath("/conformite");
   revalidatePath("/vehicules");
   revalidatePath("/notifications");
-}
+});
 
 /**
  * Attestation d'un sous-traitant. L'attestation de vigilance URSSAF a une
  * validité de 6 mois : sans elle, le donneur d'ordre est solidairement
  * responsable des dettes sociales du sous-traitant.
  */
-export async function saveContractorAttestation(formData: FormData) {
-  await requireBackOffice();
+export const saveContractorAttestation = guard(async function saveContractorAttestation(formData: FormData) {
+  await requireModule("conformite");
   const ws = await getWorkspace();
+  const scope = await getScope();
   const s = supa();
 
   const contractorId = value(formData, "contractor_id");
   if (!contractorId) throw new Error("Sous-traitant manquant.");
-  const { data: contractor } = await s
-    .from("contractors")
-    .select("id, name")
-    .eq("id", contractorId)
-    .eq("workspace", ws)
-    .maybeSingle();
+  // Espace ET périmètre (un chef de site ne dépose que pour les sous-traitants de son site).
+  if (!(await findInScope("contractors", contractorId, ws, scope))) throw new Error("Sous-traitant introuvable ou hors de ton périmètre.");
+  const { data: contractor } = await s.from("contractors").select("id, name").eq("id", contractorId).eq("workspace", ws).maybeSingle();
   if (!contractor) throw new Error("Sous-traitant introuvable dans cet espace.");
 
   const kind = value(formData, "kind") ?? "Vigilance URSSAF";
   if (!(ATTESTATION_KINDS as readonly string[]).includes(kind)) throw new Error("Type d'attestation invalide.");
 
+  // Validation des dates AVANT tout envoi de fichier.
   const issuedOn = dateValue(formData, "issued_on");
+  if (!issuedOn) throw new Error("Date de délivrance manquante : indique quand la pièce a été émise.");
   let expiresOn = dateValue(formData, "expires_on");
   // Vigilance URSSAF : 6 mois de validité si l'échéance n'est pas saisie.
-  if (!expiresOn && issuedOn && kind === "Vigilance URSSAF") {
-    const d = new Date(`${issuedOn}T00:00:00Z`);
-    d.setUTCMonth(d.getUTCMonth() + 6);
-    expiresOn = d.toISOString().slice(0, 10);
+  if (!expiresOn && kind === "Vigilance URSSAF") {
+    expiresOn = addMonthsClamped(issuedOn, 6);
+  }
+  if (!expiresOn) throw new Error(`Échéance manquante : indique jusqu'à quand la pièce « ${kind} » est valable.`);
+  if (expiresOn < issuedOn) throw new Error("L'échéance ne peut pas précéder la date de délivrance.");
+
+  // Le PDF reçu est conservé dans un bucket PRIVÉ : c'est la pièce qu'on
+  // produit en cas de contrôle URSSAF, elle doit être retrouvable des années
+  // après, et jamais accessible par une URL publique.
+  const attestationId = randomUUID();
+  let filePath: string | null = null;
+  let fileName: string | null = null;
+  const file = formData.get("file");
+  if (file instanceof File && file.size > 0) {
+    const ALLOWED = ["application/pdf", "image/jpeg", "image/png"];
+    if (!ALLOWED.includes(file.type)) throw new Error("Pièce jointe : PDF, JPG ou PNG uniquement.");
+    if (file.size > 10 * 1024 * 1024) throw new Error("Pièce jointe trop lourde (10 Mo maximum).");
+    const ext = file.type === "application/pdf" ? "pdf" : file.type === "image/png" ? "png" : "jpg";
+    filePath = `${ws}/${contractorId}/${attestationId}.${ext}`;
+    fileName = file.name.slice(0, 120);
+    const { error: upErr } = await s.storage
+      .from("attestations")
+      .upload(filePath, Buffer.from(await file.arrayBuffer()), { contentType: file.type, upsert: false });
+    if (upErr) throw new Error(`Envoi du fichier : ${upErr.message}`);
   }
 
   const { error } = await s.from("contractor_attestations").insert({
-    id: randomUUID(),
+    id: attestationId,
     workspace: ws,
     contractor_id: contractorId,
     kind,
@@ -224,10 +277,16 @@ export async function saveContractorAttestation(formData: FormData) {
     issued_on: issuedOn,
     expires_on: expiresOn,
     notes: value(formData, "notes"),
+    file_path: filePath,
+    file_name: fileName,
   });
-  if (error) throw new Error(`Supabase [insert attestation]: ${error.message}`);
+  if (error) {
+    if (filePath) await s.storage.from("attestations").remove([filePath]);
+    throw new Error(`Supabase [insert attestation]: ${error.message}`);
+  }
 
-  await logAudit("conformite", "contractor_attestations", contractorId, `${kind} · ${contractor.name}`);
+  await logAudit("conformite", "contractor_attestations", contractorId, `${kind} · ${contractor.name}${fileName ? ` · ${fileName}` : ""}`);
+  await flashSuccess(`${kind} enregistrée pour ${contractor.name}${expiresOn ? ` — valable jusqu'au ${expiresOn}` : ""}.`);
   revalidatePath("/conformite");
   revalidatePath("/sous-traitance");
-}
+});

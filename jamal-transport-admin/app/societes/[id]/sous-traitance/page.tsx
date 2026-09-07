@@ -17,12 +17,15 @@ export default async function CompanySubcontractingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = await getCompanyById(id);
+  const [company, contractors, allDocuments] = await Promise.all([
+    getCompanyById(id),
+    getContractorsByCompany(id),
+    getDocumentsByCompanyFull(id),
+  ]);
   if (!company) notFound();
 
-  const contractors = await getContractorsByCompany(id);
-  const documents = (await getDocumentsByCompanyFull(id)).filter((d) => d.category === "Sous-traitance");
-  const routes = contractors.reduce((sum, c) => sum + c.monthly_routes, 0);
+  const documents = allDocuments.filter((d) => d.category === "Sous-traitance");
+  const routes = contractors.reduce((sum, c) => sum + c.routes_month, 0);
   const vehicles = contractors.reduce((sum, c) => sum + c.vehicles, 0);
   const employees = contractors.reduce((sum, c) => sum + c.employees, 0);
 
@@ -32,9 +35,9 @@ export default async function CompanySubcontractingPage({
 
       <section className="stat-grid">
         <StatCard label="Sous-traitants" value={formatNumber(contractors.length)} tone="blue" />
-        <StatCard label="Tournees / mois" value={formatNumber(routes)} tone="green" />
-        <StatCard label="Vehicules" value={formatNumber(vehicles)} tone="orange" />
-        <StatCard label="Salaries" value={formatNumber(employees)} tone="red" />
+        <StatCard label={`Tournées confiées ${company.period}`} value={formatNumber(routes)} tone="green" />
+        <StatCard label="Véhicules" value={formatNumber(vehicles)} tone="orange" />
+        <StatCard label="Salariés" value={formatNumber(employees)} tone="red" />
       </section>
 
       <section className="grid-2">
@@ -52,13 +55,13 @@ export default async function CompanySubcontractingPage({
                   <tr>
                     <th>Partenaire</th>
                     <th>Site</th>
-                    <th>Tournees</th>
-                    <th>Realisees</th>
-                    <th>Vehicules</th>
-                    <th>Salaries</th>
+                    <th>Tournees ({company.period})</th>
+                    <th>Réalisées</th>
+                    <th>Véhicules</th>
+                    <th>Salariés</th>
                     <th>Incidents</th>
-                    <th>Ponctualite</th>
-                    <th>Etat</th>
+                    <th>Taux de réalisation</th>
+                    <th>État</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -66,12 +69,12 @@ export default async function CompanySubcontractingPage({
                     <tr key={contractor.id}>
                       <td className="strong-cell">{contractor.name}</td>
                       <td>{contractor.site_name}</td>
-                      <td>{formatNumber(contractor.monthly_routes)}</td>
+                      <td>{formatNumber(contractor.routes_month)}</td>
                       <td>{formatNumber(contractor.completed_routes)}</td>
                       <td>{formatNumber(contractor.vehicles)}</td>
                       <td>{formatNumber(contractor.employees)}</td>
                       <td>{formatNumber(contractor.incidents)}</td>
-                      <td>{pct(contractor.on_time_rate)}</td>
+                      <td>{contractor.completion_pct === null ? "—" : pct(contractor.completion_pct)}</td>
                       <td>
                         <StatusPill value={contractor.status} />
                       </td>
@@ -88,7 +91,7 @@ export default async function CompanySubcontractingPage({
         <div className="panel">
           <div className="panel-header">
             <div>
-              <h2>Pieces sous-traitants</h2>
+              <h2>Pièces sous-traitants</h2>
               <p>Attestations et conformite — {company.name}</p>
             </div>
           </div>
@@ -99,7 +102,7 @@ export default async function CompanySubcontractingPage({
                   <tr>
                     <th>Document</th>
                     <th>Responsable</th>
-                    <th>Etat</th>
+                    <th>État</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -116,7 +119,7 @@ export default async function CompanySubcontractingPage({
               </table>
             </div>
           ) : (
-            <p className="muted" style={{ fontSize: 14 }}>Aucune piece sous-traitant a suivre.</p>
+            <p className="muted" style={{ fontSize: 14 }}>Aucune pièce sous-traitant à suivre.</p>
           )}
         </div>
       </section>

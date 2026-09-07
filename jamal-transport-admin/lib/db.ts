@@ -35,8 +35,38 @@ export function supa(): SupabaseClient {
   return client;
 }
 
-/** Lance une erreur lisible si une requête Supabase échoue. */
+/**
+ * Plafond de lignes de Supabase hébergé (`max_rows`) : au-delà, PostgREST
+ * tronque SANS erreur. Une liste de 1 000 lignes exactement est donc presque
+ * toujours une liste tronquée — et un total calculé dessus est faux.
+ */
+export const MAX_ROWS = 1000;
+
+/**
+ * Lance une erreur lisible si une requête Supabase échoue — ou si elle a
+ * atteint le plafond de lignes : on préfère une page en erreur à un KPI faux.
+ * Toute lecture doit donc être fenêtrée (dates, `.limit()` < 1000, `pageRange`)
+ * ou remplacée par une agrégation SQL (`rpc`).
+ */
 export function unwrap<T>(result: { data: T | null; error: { message: string } | null }, context: string): T {
   if (result.error) throw new Error(`Supabase [${context}]: ${result.error.message}`);
-  return (result.data ?? []) as T;
+  const data = result.data;
+  if (Array.isArray(data) && data.length >= MAX_ROWS) {
+    throw new Error(
+      `Supabase [${context}]: résultat tronqué à ${MAX_ROWS} lignes — ajouter une fenêtre ou une agrégation SQL`
+    );
+  }
+  return (data ?? []) as T;
 }
+
+/**
+ * Bornes `.range(from, to)` d'une page (1 = première). La taille est plafonnée
+ * sous MAX_ROWS pour rester compatible avec `unwrap`.
+ */
+export function pageRange(page: number, size: number): { from: number; to: number; page: number; size: number } {
+  const safeSize = Math.max(1, Math.min(MAX_ROWS - 1, Math.floor(size) || 1));
+  const safePage = Math.max(1, Math.floor(page) || 1);
+  const from = (safePage - 1) * safeSize;
+  return { from, to: from + safeSize - 1, page: safePage, size: safeSize };
+}
+

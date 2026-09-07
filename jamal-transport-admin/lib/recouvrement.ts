@@ -3,11 +3,13 @@
  *
  * Dans le transport, la trésorerie se joue sur le délai de paiement : on paie
  * les chauffeurs et le gazole comptant, on encaisse le client à 30 jours (le
- * Code de commerce plafonne d'ailleurs le délai à 30 jours fin de mois pour le
- * transport de marchandises). Un retard de deux semaines sur un gros donneur
- * d'ordre suffit à mettre la paie en tension.
+ * Code de commerce, art. L441-11, plafonne le délai à 30 jours à compter de la
+ * date d'émission de la facture pour le transport de marchandises). Un retard
+ * de deux semaines sur un gros donneur d'ordre suffit à mettre la paie en
+ * tension.
  *
- * Ce module lit les factures ENVOYÉES non payées, calcule leur ancienneté,
+ * Ce module lit les factures ENVOYÉES non payées (hors avoirs et factures
+ * annulées), calcule leur ancienneté,
  * propose le niveau de relance suivant et prépare le texte à envoyer.
  * Les relances effectuées sont tracées dans `invoice_reminders`.
  *
@@ -15,9 +17,11 @@
  * → mise en demeure → l'encaissement prévisionnel de la trésorerie se décale.
  */
 
-import { supa, unwrap } from "@/lib/db";
+import { unwrap } from "@/lib/db";
+import { scopedSupa } from "@/lib/scope";
 import { getWorkspace } from "@/lib/workspace";
 import { parisDateOf, todayParis } from "@/lib/format";
+import { MAX_PAYMENT_TERMS_DAYS } from "@/lib/invoices";
 
 /** Indemnité forfaitaire de recouvrement due entre professionnels (art. L441-10 C. com.). */
 export const RECOVERY_FEE = 40;
@@ -132,26 +136,40 @@ function nextLevel(
 
 /**
  * Toutes les factures envoyées et non encaissées, du plus ancien retard au plus
- * récent. Les brouillons ne comptent pas : ils ne sont pas encore une créance.
+ * récent (500 max). Les brouillons ne comptent pas : ils ne sont pas encore une
+ * créance ; les avoirs et les factures annulées non plus.
  */
-export async function getReceivables(): Promise<Receivable[]> {
-  const ws = await getWorkspace();
-  const s = supa();
+export async function getReceivables(workspaceOverride?: string, limit = 500): Promise<Receivable[]> {
+  const ws = workspaceOverride ?? (await getWorkspace());
+  const s = (await scopedSupa());
   const today = todayParis();
 
-  const [invoicesRes, remindersRes] = await Promise.all([
-    s
+  const invoices = unwrap<any[]>(
+    await s
       .from("invoices")
       .select(
-        "id, invoice_number, company_id, client_id, issue_date, due_date, total_ht, total_ttc, client_name, companies(name), clients(name, email, contact_name, payment_terms_days)"
+        "id, invoice_number, company_id, client_id, issue_date, due_date, total_ht, total_ttc, client_name, kind, companies(name), clients(name, email, contact_name, payment_terms_days)"
       )
       .eq("workspace", ws)
-      .eq("status", "Envoyee"),
-    s.from("invoice_reminders").select("*").eq("workspace", ws).order("sent_at", { ascending: true }),
-  ]);
-
-  const invoices = unwrap<any[]>(invoicesRes, "receivables");
-  const reminders = unwrap<ReminderRow[]>(remindersRes, "reminders");
+      .eq("status", "Envoyee")
+      .eq("kind", "facture")
+      .order("due_date", { ascending: true, nullsFirst: false })
+      .limit(Math.max(1, Math.min(2000, limit))),
+    "receivables"
+  );
+  // Relances des seules factures retenues (pas tout l'historique de l'espace).
+  const reminders =
+    invoices.length === 0
+      ? []
+      : unwrap<ReminderRow[]>(
+          await s
+            .from("invoice_reminders")
+            .select("*")
+            .eq("workspace", ws)
+            .in("invoice_id", invoices.map((i) => i.id))
+            .order("sent_at", { ascending: true }),
+          "reminders"
+        );
 
   const byInvoice = new Map<string, ReminderRow[]>();
   for (const r of reminders) {
@@ -172,9 +190,10 @@ export async function getReceivables(): Promise<Receivable[]> {
       const daysSinceLast = lastParisDate ? daysBetween(lastParisDate, today) : null;
 
       // Une facture envoyée sans échéance n'est pas une facture sans dette :
-      // on reconstitue l'échéance depuis le délai contractuel du client, sinon
-      // 25 000 € d'impayé de trois mois disparaîtraient de la balance âgée.
-      const terms = inv.clients?.payment_terms_days ?? 30;
+      // on reconstitue l'échéance depuis le délai contractuel du client (plafonné
+      // à 30 j), sinon 25 000 € d'impayé de trois mois disparaîtraient de la
+      // balance âgée.
+      const terms = Math.min(MAX_PAYMENT_TERMS_DAYS, inv.clients?.payment_terms_days ?? MAX_PAYMENT_TERMS_DAYS);
       const effectiveDue = inv.due_date ?? (inv.issue_date ? addDays(inv.issue_date, terms) : null);
       const daysOverdue = effectiveDue ? daysBetween(effectiveDue, today) : 0;
       const next = nextLevel(daysOverdue, lastLevel, daysSinceLast);
@@ -257,7 +276,7 @@ export type ClientTerms = {
 export async function getClientTerms(rows: Receivable[]): Promise<ClientTerms[]> {
   const ws = await getWorkspace();
   const clients = unwrap<any[]>(
-    await supa().from("clients").select("id, name, email, contact_name, payment_terms_days").eq("workspace", ws),
+    await (await scopedSupa()).from("clients").select("id, name, email, contact_name, payment_terms_days").eq("workspace", ws),
     "client terms"
   );
 

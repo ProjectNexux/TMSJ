@@ -1,0 +1,68 @@
+/* ── Tableau de bord : onglets Exploitation / Administrative / Financière ── */
+
+.dash-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-muted, #eef2f6);
+}
+
+.dash-tab {
+  flex: 1 1 180px;
+  display: grid;
+  gap: 2px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: var(--text);
+  text-decoration: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.dash-tab strong {
+  font-size: 0.95rem;
+  font-weight: 750;
+}
+
+.dash-tab small {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.dash-tab:hover {
+  background: rgba(100, 116, 139, 0.15);
+}
+
+.dash-tab.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.25);
+}
+
+.dash-tab.active small {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.dash-tab.active:hover {
+  background: #1d4ed8;
+}
+
+/* Sur le tableau de bord, les chips de période s'alignent juste sous les onglets. */
+.dash-tabs + .period-switch {
+  margin-bottom: 0;
+}
+
+/* Alerte déjà lue dans le centre de notifications : atténuée, pas masquée. */
+.data-table tr.dash-alert-read td {
+  opacity: 0.6;
+}
+
+@media (max-width: 720px) {
+  .dash-tab {
+    flex-basis: 100%;
+  }
+}

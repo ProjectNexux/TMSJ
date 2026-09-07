@@ -13,10 +13,8 @@ export default async function CompanyVehiclesPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = await getCompanyById(id);
+  const [company, vehicles] = await Promise.all([getCompanyById(id), getVehiclesByCompany(id)]);
   if (!company) notFound();
-
-  const vehicles = await getVehiclesByCompany(id);
   const maintenance = vehicles.filter((v) => v.status === "Maintenance").length;
   const active = vehicles.filter((v) => v.status === "Actif").length;
   const sitesCovered = new Set(vehicles.map((v) => v.site_name)).size;
@@ -26,7 +24,7 @@ export default async function CompanyVehiclesPage({
       <PageHeader eyebrow={company.name} title="Flotte" />
 
       <section className="stat-grid">
-        <StatCard label="Vehicules" value={formatNumber(vehicles.length)} tone="green" />
+        <StatCard label="Véhicules" value={formatNumber(vehicles.length)} tone="green" />
         <StatCard label="Actifs" value={formatNumber(active)} tone="blue" />
         <StatCard label="Maintenance" value={formatNumber(maintenance)} tone="orange" />
         <StatCard label="Sites" value={formatNumber(sitesCovered)} tone="red" />
@@ -45,12 +43,12 @@ export default async function CompanyVehiclesPage({
               <thead>
                 <tr>
                   <th>Immatriculation</th>
-                  <th>Modele</th>
+                  <th>Modèle</th>
                   <th>Site</th>
-                  <th>Kilometrage</th>
-                  <th>Controle</th>
+                  <th>Kilométrage</th>
+                  <th>Contrôle</th>
                   <th>Assurance</th>
-                  <th>Etat</th>
+                  <th>État</th>
                 </tr>
               </thead>
               <tbody>

@@ -20,23 +20,24 @@ type Item = {
   icon: React.ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
 };
 
-export function CompanySubNav({ companyId }: { companyId: string }) {
+export function CompanySubNav({ companyId, canSeeFinance = true }: { companyId: string; canSeeFinance?: boolean }) {
   const pathname = usePathname();
   const base = `/societes/${companyId}`;
 
+  // Comptabilité réservée aux gérants
   const items: Item[] = [
     { href: base, label: "Tableau de bord", icon: LayoutDashboard },
     { href: `${base}/sites`, label: "Sites", icon: MapPin },
     { href: `${base}/social`, label: "Social", icon: UsersRound },
-    { href: `${base}/vehicules`, label: "Vehicules", icon: Truck },
+    { href: `${base}/vehicules`, label: "Véhicules", icon: Truck },
     { href: `${base}/documents`, label: "Documents", icon: FileCheck2 },
-    { href: `${base}/comptabilite`, label: "Comptabilite", icon: ReceiptText },
+    ...(canSeeFinance ? [{ href: `${base}/comptabilite`, label: "Comptabilité", icon: ReceiptText }] : []),
     { href: `${base}/sous-traitance`, label: "Sous-traitance", icon: Handshake },
     { href: `${base}/pilotage`, label: "Pilotage", icon: ClipboardList },
   ];
 
   return (
-    <nav className="company-subnav" aria-label="Navigation societe">
+    <nav className="company-subnav" aria-label="Navigation société">
       {items.map((item) => {
         const Icon = item.icon;
         const active = item.href === base ? pathname === base : pathname === item.href || pathname.startsWith(item.href + "/");

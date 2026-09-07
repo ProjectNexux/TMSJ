@@ -1,15 +1,18 @@
+import { DeleteButton } from "@/components/delete-button";
 import Link from "next/link";
-import { ArrowLeft, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, Upload } from "lucide-react";
 import { deleteEmployeeDocument, uploadEmployeeDocument } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
-import { StatusPill } from "@/components/status-pill";
+import { StatusPill, categoryLabel } from "@/components/status-pill";
 import { formatDate, formatNumber } from "@/lib/format";
 import { getEmployees } from "@/lib/queries";
+import { modulePageGuard } from "@/lib/session";
 import { docAlerts, EMPLOYEE_DOC_CATEGORIES, getEmployeeDocuments } from "@/lib/employee-docs";
 
 export const dynamic = "force-dynamic";
 
 export default async function EmployeeDocsPage() {
+  await modulePageGuard("social");
   const docs = await getEmployeeDocuments();
   const employees = await getEmployees(300);
   const alerts = docAlerts(docs);
@@ -81,7 +84,7 @@ export default async function EmployeeDocsPage() {
         <div className="table-wrap">
           <table className="data-table">
             <thead>
-              <tr><th>Salarié</th><th>Site</th><th>Catégorie</th><th>Fichier</th><th>Expire le</th><th>État</th><th></th></tr>
+              <tr><th>Salarié</th><th>Site</th><th>Catégorie</th><th>Fichier</th><th>Expiré le</th><th>État</th><th></th></tr>
             </thead>
             <tbody>
               {docs.length === 0 ? (
@@ -91,7 +94,7 @@ export default async function EmployeeDocsPage() {
                   <tr key={doc.id}>
                     <td className="strong-cell">{doc.employee_name}</td>
                     <td>{doc.site_name}</td>
-                    <td>{doc.category}</td>
+                    <td>{categoryLabel(doc.category)}</td>
                     <td>
                       {doc.download_url ? (
                         <a href={doc.download_url} target="_blank" rel="noreferrer">{doc.file_name}</a>
@@ -102,12 +105,11 @@ export default async function EmployeeDocsPage() {
                     <td>{doc.expires_on ? formatDate(doc.expires_on) : "—"}</td>
                     <td><StatusPill value={doc.expiry_status === "Expire" ? "Manquant" : doc.expiry_status} /></td>
                     <td>
-                      <form action={deleteEmployeeDocument}>
-                        <input type="hidden" name="id" value={doc.id} />
-                        <button className="button ghost" type="submit" title="Supprimer la pièce">
-                          <Trash2 size={14} aria-hidden="true" />
-                        </button>
-                      </form>
+                      <DeleteButton
+                        action={deleteEmployeeDocument}
+                        id={doc.id}
+                        quoi={`la pièce « ${categoryLabel(doc.category)} » de ${doc.employee_name}`}
+                      />
                     </td>
                   </tr>
                 ))

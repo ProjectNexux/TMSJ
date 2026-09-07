@@ -25,11 +25,14 @@ export default async function CompanyDashboardPage({
   const company = await getCompanyById(id);
   if (!company) notFound();
 
-  const extras = await getCompanyExtras(id);
-  const sites = await getSitesByCompany(id);
-  const documents = await getDocumentsByCompany(id, 5);
-  const ledger = await getLedgerByCompany(id, 5);
-  const tasks = await getTasksByCompany(id, 5);
+  // Cinq lectures indépendantes : en parallèle plutôt qu'en cascade.
+  const [extras, sites, documents, ledger, tasks] = await Promise.all([
+    getCompanyExtras(id),
+    getSitesByCompany(id),
+    getDocumentsByCompany(id, 5),
+    getLedgerByCompany(id, 5),
+    getTasksByCompany(id, 5),
+  ]);
   const solde = company.revenue - company.expenses;
 
   return (
@@ -38,21 +41,21 @@ export default async function CompanyDashboardPage({
 
       <section className="stat-grid" aria-label={`Indicateurs ${company.name}`}>
         <StatCard
-          label="Tournees / mois"
+          label={`Tournees ${company.period}`}
           value={formatNumber(company.monthly_routes)}
-          detail={`${company.site_count} site${company.site_count > 1 ? "s" : ""}`}
+          detail={`${formatNumber(company.completed_routes)} realisees · ${company.site_count} site${company.site_count > 1 ? "s" : ""}`}
           tone="blue"
         />
         <StatCard
-          label="Vehicules"
+          label="Véhicules"
           value={formatNumber(company.vehicles)}
           detail="Flotte rattachee"
           tone="green"
         />
         <StatCard
-          label="Salaries"
+          label="Salariés"
           value={formatNumber(company.employees)}
-          detail="Effectif societe"
+          detail="Effectif société"
           tone="orange"
         />
         <StatCard
@@ -67,10 +70,10 @@ export default async function CompanyDashboardPage({
         <div className="panel-header">
           <div>
             <h2>Bilan financier</h2>
-            <p>Periode 2026-06 — {company.name}</p>
+            <p>Grand livre {company.period} — {company.name}</p>
           </div>
           <Link href={`/societes/${id}/comptabilite`} className="button secondary">
-            Voir le detail
+            Voir le détail
             <ArrowRight size={16} aria-hidden="true" />
           </Link>
         </div>
@@ -80,7 +83,7 @@ export default async function CompanyDashboardPage({
             <strong>{formatCurrency(company.revenue)}</strong>
           </div>
           <div className="hub-financial-item hub-financial-depense">
-            <span>Depenses</span>
+            <span>Dépenses</span>
             <strong>{formatCurrency(company.expenses)}</strong>
           </div>
           <div
@@ -98,7 +101,7 @@ export default async function CompanyDashboardPage({
         <div className="panel-header">
           <div>
             <h2>Sites operationnels</h2>
-            <p>Volumes et qualite de service</p>
+            <p>Volumes et qualité de service</p>
           </div>
           <Link href={`/societes/${id}/sites`} className="button secondary">
             Tous les sites
@@ -112,10 +115,11 @@ export default async function CompanyDashboardPage({
                 <tr>
                   <th>Site</th>
                   <th>Mode</th>
-                  <th>Tournees</th>
-                  <th>Vehicules</th>
-                  <th>Salaries</th>
-                  <th>Ponctualite</th>
+                  <th>Tournees ({company.period})</th>
+                  <th>Réalisées</th>
+                  <th>Véhicules</th>
+                  <th>Salariés</th>
+                  <th>Taux de réalisation</th>
                 </tr>
               </thead>
               <tbody>
@@ -123,10 +127,11 @@ export default async function CompanyDashboardPage({
                   <tr key={site.id}>
                     <td className="strong-cell">{site.name}</td>
                     <td>{site.mode}</td>
-                    <td>{formatNumber(site.monthly_routes)}</td>
+                    <td>{formatNumber(site.routes_month)}</td>
+                    <td>{formatNumber(site.completed_routes)}</td>
                     <td>{formatNumber(site.actual_vehicles)}</td>
                     <td>{formatNumber(site.actual_employees)}</td>
-                    <td>{pct(site.on_time_rate)}</td>
+                    <td>{site.completion_pct === null ? "—" : pct(site.completion_pct)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -141,8 +146,8 @@ export default async function CompanyDashboardPage({
         <div className="panel">
           <div className="panel-header">
             <div>
-              <h2>Comptabilite recente</h2>
-              <p>5 dernieres pieces</p>
+              <h2>Comptabilité récente</h2>
+              <p>5 dernières pièces</p>
             </div>
             <Link href={`/societes/${id}/comptabilite`} className="button secondary">
               Voir tout
@@ -154,10 +159,10 @@ export default async function CompanyDashboardPage({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Piece</th>
+                    <th>Pièce</th>
                     <th>Type</th>
                     <th>Montant</th>
-                    <th>Etat</th>
+                    <th>État</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -175,7 +180,7 @@ export default async function CompanyDashboardPage({
               </table>
             </div>
           ) : (
-            <p className="muted" style={{ fontSize: 14 }}>Aucune ecriture comptable.</p>
+            <p className="muted" style={{ fontSize: 14 }}>Aucune écriture comptable.</p>
           )}
         </div>
 
@@ -196,8 +201,8 @@ export default async function CompanyDashboardPage({
                 <thead>
                   <tr>
                     <th>Document</th>
-                    <th>Echeance</th>
-                    <th>Etat</th>
+                    <th>Échéance</th>
+                    <th>État</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -238,9 +243,9 @@ export default async function CompanyDashboardPage({
                   <th>Tache</th>
                   <th>Domaine</th>
                   <th>Responsable</th>
-                  <th>Echeance</th>
-                  <th>Priorite</th>
-                  <th>Etat</th>
+                  <th>Échéance</th>
+                  <th>Priorité</th>
+                  <th>État</th>
                 </tr>
               </thead>
               <tbody>

@@ -1,8 +1,10 @@
+import { financePageGuard } from "@/lib/session";
 import Link from "next/link";
 import { AlertTriangle, Download, Gauge, Save } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { StatusPill } from "@/components/status-pill";
+import { EmptyState } from "@/components/empty-state";
 import { formatCurrency, formatDate, formatNumber, pct, todayParis } from "@/lib/format";
 import {
   RANGE_LABELS,
@@ -107,6 +109,7 @@ export default async function RentabilitePage({
 }: {
   searchParams: Promise<{ periode?: string; societe?: string }>;
 }) {
+  const user = await financePageGuard();
   const { periode, societe } = await searchParams;
   const range: RangeKey = isRangeKey(periode) ? periode : "mois";
   const { from, to } = resolveRange(range, todayParis());
@@ -114,6 +117,8 @@ export default async function RentabilitePage({
   const companies = await getCompanyThresholds();
   const companyId = societe && companies.some((c) => c.id === societe) ? societe : undefined;
   const data = await getAnalytics(from, to, companyId);
+  // `from` peut avoir été ramené à 12 mois glissants par getAnalytics.
+  const shownFrom = data.from;
 
   const t = data.totals;
   const alertsDanger = data.alerts.filter((a) => a.level === "danger").length;
@@ -145,7 +150,7 @@ export default async function RentabilitePage({
           </Link>
         ))}
         <span className="muted-note">
-          {formatDate(from)} → {formatDate(to)}
+          {formatDate(shownFrom)} → {formatDate(to)}
         </span>
       </nav>
 
@@ -159,6 +164,15 @@ export default async function RentabilitePage({
           </Link>
         ))}
       </nav>
+
+      {t.tournees === 0 && data.alerts.length === 0 ? (
+        <EmptyState
+          title="Aucune tournée sur la période"
+          hint="La rentabilité se calcule sur les tournées terminées : saisis ou termine des tournées pour voir CA, coûts et marge."
+          href="/tournees"
+          action="Voir les tournées"
+        />
+      ) : null}
 
       <section className="stat-grid" aria-label="Indicateurs de rentabilité">
         <StatCard
@@ -301,7 +315,15 @@ export default async function RentabilitePage({
                     </td>
                     <td>{a.client_name ?? <span className="muted-note">Sans client</span>}</td>
                     <td>
-                      {a.driver_name ?? "Chauffeur ?"}
+                      {a.no_driver ? (
+                        <>
+                          <StatusPill value="Sans chauffeur" />
+                          <br />
+                          <span className="muted-note">coût chauffeur non compté : marge trompeuse</span>
+                        </>
+                      ) : (
+                        a.driver_name ?? "Chauffeur ?"
+                      )}
                       <br />
                       <span className="muted-note">{a.vehicle_plate ?? "Véhicule ?"}</span>
                     </td>
@@ -324,9 +346,10 @@ export default async function RentabilitePage({
             </tbody>
           </table>
         </div>
-        {data.alerts.length > 40 ? (
+        {data.alerts.length > 40 || data.alerts_truncated ? (
           <p className="muted-note">
-            40 tournées affichées sur {formatNumber(data.alerts.length)} — affine la période ou la société pour tout voir.
+            {formatNumber(Math.min(40, data.alerts.length))} tournées affichées sur {data.alerts_truncated ? "plus de " : ""}
+            {formatNumber(data.alerts.length)} — affine la période ou la société pour tout voir.
           </p>
         ) : null}
       </section>
@@ -392,6 +415,10 @@ export default async function RentabilitePage({
                   <td className="strong-cell">{th.company_name}</td>
                   <td>{pct(th.margin_alert_pct)}</td>
                   <td>
+                    {/* Seuil modifiable par le gérant du groupe seulement */}
+                    {!user.is_group_admin ? (
+                      <span className="muted-note">Réglage réservé au gérant du groupe</span>
+                    ) : (
                     <form action={saveMarginThreshold} className="inline-form">
                       <input type="hidden" name="company_id" value={th.company_id} />
                       <label className="muted-note" htmlFor={`seuil-${th.company_id}`}>
@@ -401,7 +428,7 @@ export default async function RentabilitePage({
                         id={`seuil-${th.company_id}`}
                         name="margin_alert_pct"
                         type="number"
-                        step="0.5"
+                        step="0.1"
                         min="0"
                         max="100"
                         defaultValue={th.margin_alert_pct}
@@ -411,6 +438,7 @@ export default async function RentabilitePage({
                         Enregistrer
                       </button>
                     </form>
+                    )}
                   </td>
                 </tr>
               ))}

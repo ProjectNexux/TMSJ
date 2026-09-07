@@ -25,12 +25,38 @@ export function formatCurrencyExact(value: number | null | undefined) {
 }
 
 export function formatDate(value: string | null | undefined) {
-  if (!value) return "Non renseigne";
+  if (!value) return "Non renseigné";
   return new Intl.DateTimeFormat("fr-FR", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric"
   }).format(new Date(`${value}T00:00:00`));
+}
+
+/** Horodatage (ISO/UTC) affiché en heure de Paris : « 05/09/2026 14:32 ». */
+export function formatDateTime(value: string | null | undefined) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Europe/Paris",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(d);
+}
+
+/** Date `yyyy-mm-dd` décalée de `days` jours (calcul calendaire, sans fuseau). */
+export function addDaysIso(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+}
+
+/** Premier jour du mois, `months` mois avant `date` (fenêtres glissantes). */
+export function monthsBefore(date: string, months: number): string {
+  const [y, m] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1 - months, 1)).toISOString().slice(0, 10);
 }
 
 export function pct(value: number | null | undefined) {

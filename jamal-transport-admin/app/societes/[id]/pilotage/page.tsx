@@ -19,11 +19,8 @@ export default async function CompanySteeringPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const company = await getCompanyById(id);
+  const [company, tasks, sites] = await Promise.all([getCompanyById(id), getTasksByCompany(id), getSiteOptionsByCompany(id)]);
   if (!company) notFound();
-
-  const tasks = await getTasksByCompany(id);
-  const sites = await getSiteOptionsByCompany(id);
   const open = tasks.filter((t) => t.status !== "Termine").length;
   const critical = tasks.filter((t) => t.priority === "Critique").length;
   const blocked = tasks.filter((t) => t.status === "Bloque").length;
@@ -37,7 +34,7 @@ export default async function CompanySteeringPage({
         <StatCard label="Ouvertes" value={formatNumber(open)} tone="blue" />
         <StatCard label="Critiques" value={formatNumber(critical)} tone="red" />
         <StatCard label="Bloquees" value={formatNumber(blocked)} tone="orange" />
-        <StatCard label="Terminees" value={formatNumber(done)} tone="green" />
+        <StatCard label="Terminées" value={formatNumber(done)} tone="green" />
       </section>
 
       <section className="grid-2">
@@ -59,14 +56,14 @@ export default async function CompanySteeringPage({
               <label htmlFor="domain">Domaine</label>
               <select id="domain" name="domain" defaultValue="Operations">
                 <option>Administratif</option>
-                <option>Comptabilite</option>
+                <option value="Comptabilite">Comptabilité</option>
                 <option>Social</option>
-                <option>Operations</option>
+                <option value="Operations">Opérations</option>
                 <option>Sous-traitance</option>
               </select>
             </div>
             <div className="field">
-              <label htmlFor="priority">Priorite</label>
+              <label htmlFor="priority">Priorité</label>
               <select id="priority" name="priority" defaultValue="Moyenne">
                 <option>Basse</option>
                 <option>Moyenne</option>
@@ -79,7 +76,7 @@ export default async function CompanySteeringPage({
               <input id="owner" name="owner" required />
             </div>
             <div className="field">
-              <label htmlFor="due_date">Echeance</label>
+              <label htmlFor="due_date">Échéance</label>
               <input id="due_date" name="due_date" type="date" />
             </div>
             <div className="field full">
@@ -122,9 +119,9 @@ export default async function CompanySteeringPage({
                     <th>Domaine</th>
                     <th>Responsable</th>
                     <th>Site</th>
-                    <th>Echeance</th>
-                    <th>Priorite</th>
-                    <th>Etat</th>
+                    <th>Échéance</th>
+                    <th>Priorité</th>
+                    <th>État</th>
                     <th>MAJ</th>
                   </tr>
                 </thead>

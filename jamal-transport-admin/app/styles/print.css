@@ -1,0 +1,296 @@
+/* ── Impression : facture A4 et masquage du cadre applicatif ─────────────── */
+
+/* Barre d'actions au-dessus de la feuille (écran seulement). */
+.print-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.print-toolbar .muted-note {
+  flex-basis: 100%;
+}
+
+/* Feuille A4 : blanche, largeur papier, police système lisible à l'impression. */
+.invoice-sheet.invoice-a4 {
+  position: relative;
+  width: 100%;
+  max-width: 210mm;
+  min-height: 277mm;
+  margin: 0 auto;
+  padding: 18mm 16mm;
+  border: 1px solid #d8dee8;
+  border-radius: 0;
+  box-shadow: 0 12px 30px rgba(23, 32, 42, 0.1);
+  background: #fff;
+  color: #0f172a;
+  font-family: Helvetica, Arial, "Liberation Sans", sans-serif;
+  font-size: 11pt;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.invoice-a4 h1,
+.invoice-a4 h2,
+.invoice-a4 h3 {
+  margin: 0;
+  font-family: inherit;
+}
+
+.invoice-a4 p {
+  margin: 0;
+}
+
+.invoice-a4 .invoice-title {
+  font-size: 22pt;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.invoice-a4 .invoice-number {
+  font-size: 12pt;
+  font-weight: 700;
+}
+
+.invoice-a4 .invoice-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 14px;
+  border-bottom: 2px solid #0f172a;
+  margin-bottom: 0;
+}
+
+.invoice-a4 .invoice-seller h2 {
+  font-size: 14pt;
+}
+
+.invoice-a4 .invoice-seller p,
+.invoice-a4 .invoice-client p,
+.invoice-a4 .invoice-meta p {
+  font-size: 10pt;
+  color: #334155;
+}
+
+.invoice-a4 .invoice-meta {
+  text-align: right;
+}
+
+/* Bloc client + dates, côte à côte. */
+.invoice-a4 .invoice-parties {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 18px;
+}
+
+.invoice-a4 .invoice-client,
+.invoice-a4 .invoice-dates {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 0;
+  background: #f8fafc;
+}
+
+.invoice-a4 .invoice-label {
+  display: block;
+  font-size: 8.5pt;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+.invoice-a4 .invoice-client strong {
+  font-size: 12pt;
+}
+
+.invoice-a4 .invoice-dates table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10pt;
+}
+
+.invoice-a4 .invoice-dates td {
+  padding: 2px 0;
+  border: 0;
+}
+
+.invoice-a4 .invoice-dates td:last-child {
+  text-align: right;
+  font-weight: 700;
+}
+
+/* Tableau des lignes. */
+.invoice-a4 .invoice-lines {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10pt;
+}
+
+.invoice-a4 .invoice-lines th,
+.invoice-a4 .invoice-lines td {
+  padding: 7px 8px;
+  border: 1px solid #cbd5e1;
+  vertical-align: top;
+}
+
+.invoice-a4 .invoice-lines th {
+  background: #e2e8f0;
+  color: #0f172a;
+  text-align: left;
+  font-weight: 700;
+  font-size: 9.5pt;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.invoice-a4 .invoice-lines .num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Totaux alignés à droite. */
+.invoice-a4 .invoice-totals {
+  margin: 0;
+  margin-left: auto;
+  width: 90mm;
+  border-collapse: collapse;
+  font-size: 10.5pt;
+}
+
+.invoice-a4 .invoice-totals td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.invoice-a4 .invoice-totals td:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.invoice-a4 .invoice-totals tr.invoice-grand td {
+  font-size: 13pt;
+  font-weight: 700;
+  background: #0f172a;
+  color: #fff;
+  border-bottom: 0;
+}
+
+/* Conditions de règlement et mentions légales. */
+.invoice-a4 .invoice-payment {
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  font-size: 10pt;
+}
+
+.invoice-a4 .invoice-payment p + p {
+  margin-top: 4px;
+}
+
+.invoice-a4 .invoice-notes {
+  font-size: 10pt;
+  white-space: pre-line;
+}
+
+.invoice-a4 .invoice-legal {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #cbd5e1;
+  font-size: 8.5pt;
+  color: #475569;
+  display: grid;
+  gap: 4px;
+}
+
+/* Bandeau « BROUILLON — non émise » : visible à l'écran ET à l'impression. */
+.invoice-a4 .invoice-draft-banner {
+  margin: 0;
+  padding: 8px 12px;
+  border: 2px dashed #dc2626;
+  color: #b91c1c;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: center;
+  background: #fef2f2;
+}
+
+/* Filigrane pour les brouillons et factures annulées. */
+.invoice-a4 .invoice-watermark {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-size: 80pt;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: rgba(220, 38, 38, 0.12);
+  transform: rotate(-28deg);
+  text-transform: uppercase;
+}
+
+/* ── Impression réelle ──────────────────────────────────────────────────── */
+@page {
+  size: A4;
+  margin: 12mm;
+}
+
+@media print {
+  .sidebar,
+  .topbar,
+  .toast,
+  .toaster,
+  .print-hide {
+    display: none !important;
+  }
+
+  .app-shell {
+    display: block !important;
+  }
+
+  .workspace {
+    margin: 0 !important;
+  }
+
+  .page {
+    padding: 0 !important;
+    gap: 0 !important;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+  }
+
+  .invoice-sheet.invoice-a4 {
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .invoice-a4 .invoice-lines tr,
+  .invoice-a4 .invoice-totals tr {
+    page-break-inside: avoid;
+  }
+
+  .invoice-a4 .invoice-lines thead {
+    display: table-header-group;
+  }
+
+  .invoice-a4 .invoice-legal {
+    page-break-inside: avoid;
+  }
+}

@@ -8,6 +8,8 @@
  *   Journal VE (ventes)  411 Clients            D  TTC
  *                        706 Prestations              C  HT
  *                        44571 TVA collectée          C  TVA
+ *                        (un AVOIR passe en sens inverse : 706/44571 au débit,
+ *                        411 au crédit, montants en valeur absolue)
  *
  *   Journal AC (achats)  6xx Charges           D  HT
  *                        44566 TVA déductible   D  TVA
@@ -22,8 +24,9 @@
  * débit, crédit, pièce).
  */
 
-import { supa, unwrap } from "@/lib/db";
-import { getWorkspace } from "@/lib/workspace";
+import { unwrap } from "@/lib/db";
+import { scopedSupa } from "@/lib/scope";
+import { getScope, getWorkspace } from "@/lib/workspace";
 import { nextPeriodStart } from "@/lib/format";
 
 export type JournalCode = "VE" | "AC" | "BQ";
@@ -47,6 +50,8 @@ export type AccountingExport = {
   counts: {
     /** Factures clients du journal des ventes. */
     invoices: number;
+    /** Avoirs du journal des ventes (contrepassés). */
+    credit_notes: number;
     /** Produits saisis à la main (indemnité, subvention…), hors facture. */
     other_income: number;
     purchases: number;
@@ -82,20 +87,30 @@ const round2 = (v: number) => Math.round((v ?? 0) * 100) / 100;
 /** Construit les journaux du mois `period` (yyyy-mm) pour l'espace courant. */
 export async function buildAccountingExport(period: string, companyId?: string): Promise<AccountingExport> {
   const ws = await getWorkspace();
-  const s = supa();
+  // Lectures dans le périmètre du compte, et société IMPOSÉE par le scope :
+  // un gérant de société n'exporte jamais le dossier d'une autre société,
+  // quel que soit le paramètre posté.
+  const scope = await getScope();
+  if (scope.company_id) companyId = scope.company_id;
+  const s = await scopedSupa();
   const from = `${period}-01`;
   // Borne haute EXCLUSIVE : `${period}-31` n'existe pas en février et ferait
   // échouer la requête dès que les colonnes de date quitteront le type texte.
   const before = nextPeriodStart(period);
 
+  // Pièces émises du mois : factures Envoyée/Payée, factures annulées PAR AVOIR
+  // (elles ont bien été émises — l'avoir les contrepasse), et tous les avoirs.
+  // Restent hors export : les brouillons (pas de numéro) et les annulations
+  // sans avoir (brouillons annulés).
   let invoicesQuery = s
     .from("invoices")
-    .select("id, invoice_number, issue_date, status, total_ht, total_tva, total_ttc, client_name, company_id, companies(name)")
+    .select("id, invoice_number, issue_date, status, kind, credited_by_invoice_id, total_ht, total_tva, total_ttc, client_name, company_id, companies(name)")
     .eq("workspace", ws)
     .gte("issue_date", from)
     .lt("issue_date", before)
     .neq("status", "Brouillon")
-    .neq("status", "Annulee");
+    .not("invoice_number", "is", null)
+    .or("status.neq.Annulee,credited_by_invoice_id.not.is.null");
 
   let ledgerQuery = s
     .from("ledger_entries")
@@ -159,22 +174,34 @@ export async function buildAccountingExport(period: string, companyId?: string):
   // ── Journal des ventes ────────────────────────────────────────────────────
   for (const inv of invoices) {
     const company = inv.companies?.name ?? "";
+    const isCredit = inv.kind === "avoir";
     const ht = round2(inv.total_ht);
     const tva = round2(inv.total_tva);
     const ttc = round2(inv.total_ttc);
 
+    // Contrôle HT + TVA = TTC : valable en signé, donc aussi pour un avoir.
     if (Math.abs(ht + tva - ttc) > 0.02) {
-      warnings.push(`Facture ${inv.invoice_number} : HT + TVA (${(ht + tva).toFixed(2)}) ≠ TTC (${ttc.toFixed(2)}).`);
+      warnings.push(`${isCredit ? "Avoir" : "Facture"} ${inv.invoice_number} : HT + TVA (${(ht + tva).toFixed(2)}) ≠ TTC (${ttc.toFixed(2)}).`);
+    }
+    if (isCredit && ttc > 0) {
+      warnings.push(`Avoir ${inv.invoice_number} : montant positif inattendu — à vérifier.`);
     }
 
-    const label = `${inv.invoice_number} · ${inv.client_name ?? "Client"}`;
-    lines.push(
-      { journal: "VE", date: inv.issue_date, piece: inv.invoice_number, account: "411000", account_label: "Clients", label, debit: ttc, credit: 0, company_name: company },
-      { journal: "VE", date: inv.issue_date, piece: inv.invoice_number, account: "706000", account_label: "Prestations de transport", label, debit: 0, credit: ht, company_name: company }
-    );
-    if (tva !== 0) {
-      lines.push({ journal: "VE", date: inv.issue_date, piece: inv.invoice_number, account: "445710", account_label: "TVA collectée", label, debit: 0, credit: tva, company_name: company });
-    }
+    const label = `${isCredit ? "Avoir " : ""}${inv.invoice_number} · ${inv.client_name ?? "Client"}`;
+    // Un avoir (montants négatifs) est passé en sens inverse, en valeur absolue :
+    // le cabinet ne reçoit jamais de débit ou de crédit négatif.
+    const flip = ttc < 0;
+    const [aTtc, aHt, aTva] = [Math.abs(ttc), Math.abs(ht), Math.abs(tva)];
+    const entry = (account: string, account_label: string, amount: number, side: "debit" | "credit") => {
+      const realSide = flip ? (side === "debit" ? "credit" : "debit") : side;
+      lines.push({
+        journal: "VE", date: inv.issue_date, piece: inv.invoice_number, account, account_label, label,
+        debit: realSide === "debit" ? amount : 0, credit: realSide === "credit" ? amount : 0, company_name: company,
+      });
+    };
+    entry("411000", "Clients", aTtc, "debit");
+    entry("706000", "Prestations de transport", aHt, "credit");
+    if (aTva !== 0) entry("445710", "TVA collectée", aTva, "credit");
   }
 
   // ── Journal des achats ────────────────────────────────────────────────────
@@ -270,7 +297,8 @@ export async function buildAccountingExport(period: string, companyId?: string):
     lines: lines.sort((a, b) => a.journal.localeCompare(b.journal) || a.date.localeCompare(b.date) || a.piece.localeCompare(b.piece)),
     totals: { debit, credit, balanced: Math.abs(debit - credit) <= 0.02 },
     counts: {
-      invoices: invoices.length,
+      invoices: invoices.filter((i) => i.kind !== "avoir").length,
+      credit_notes: invoices.filter((i) => i.kind === "avoir").length,
       other_income: ledgerIncome.length,
       purchases: ledger.length,
       bank: bank.length,

@@ -2,7 +2,8 @@ import Link from "next/link";
 import { Search } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { supa } from "@/lib/db";
-import { getWorkspace } from "@/lib/workspace";
+import { getScope, getWorkspace } from "@/lib/workspace";
+import { getCurrentUser } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -14,9 +15,17 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
   let hits: Hit[] = [];
 
   if (query.length >= 2) {
-    const ws = await getWorkspace();
-    const { data } = await supa().rpc("global_search", { ws, q: query });
+    const [ws, scope, user] = await Promise.all([getWorkspace(), getScope(), getCurrentUser()]);
+    // La recherche respecte le périmètre (société / site) de l'utilisateur
+    const { data } = await supa().rpc("global_search", {
+      ws,
+      q: query,
+      p_company: scope.company_id,
+      p_site: scope.site_id,
+    });
     hits = (data as Hit[]) ?? [];
+    // Les factures ne sont visibles que par les gérants
+    if (!user?.can_see_finance) hits = hits.filter((h) => h.kind !== "Facture");
   }
 
   return (

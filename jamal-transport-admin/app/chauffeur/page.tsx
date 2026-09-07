@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { getCurrentDriver, getDriverTournees } from "@/lib/driver";
-import { formatDate } from "@/lib/format";
+import { formatDate, todayParis } from "@/lib/format";
+import { statusLabel } from "@/components/status-pill";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +11,7 @@ export default async function DriverHomePage() {
   if (!driver) return null;
   const tournees = await getDriverTournees(driver);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayParis();
   const upcoming = tournees.filter((t) => t.scheduled_date >= today);
   const past = tournees.filter((t) => t.scheduled_date < today);
 
@@ -26,7 +27,7 @@ export default async function DriverHomePage() {
           <Link href={`/chauffeur/tournee/${t.id}`} className="driver-card link" key={t.id}>
             <div className="driver-card-head">
               <strong>{formatDate(t.scheduled_date)}</strong>
-              <span className={`driver-badge ${t.status === "En cours" ? "live" : ""}`}>{t.status}</span>
+              <span className={`driver-badge ${t.status === "En cours" ? "live" : ""}`}>{statusLabel(t.status)}</span>
             </div>
             <p className="driver-card-title">{t.name}</p>
             <p className="driver-card-meta">
@@ -47,7 +48,7 @@ export default async function DriverHomePage() {
             <Link href={`/chauffeur/tournee/${t.id}`} className="driver-card link muted" key={t.id}>
               <div className="driver-card-head">
                 <strong>{formatDate(t.scheduled_date)}</strong>
-                <span className="driver-badge">{t.status}</span>
+                <span className="driver-badge">{statusLabel(t.status)}</span>
               </div>
               <p className="driver-card-title">{t.name}</p>
               <p className="driver-card-meta">{t.missions_done}/{t.missions_count} traitée(s)</p>

@@ -1,6 +1,7 @@
+import { groupAdminPageGuard } from "@/lib/session";
 import Link from "next/link";
 import { ArrowLeft, KeyRound, UserX } from "lucide-react";
-import { createDriverAccount, revokeDriverAccount } from "@/app/actions";
+import { createDriverAccount, revokeDriverAccount, sendDriverResetLink } from "@/app/actions";
 import { PageHeader } from "@/components/page-header";
 import { formatNumber } from "@/lib/format";
 import { supa } from "@/lib/db";
@@ -9,12 +10,14 @@ import { getWorkspace } from "@/lib/workspace";
 export const dynamic = "force-dynamic";
 
 export default async function DriverAccountsPage() {
+  await groupAdminPageGuard();
   const ws = await getWorkspace();
   const { data } = await supa()
     .from("employees")
     .select("id, first_name, last_name, role, email, auth_user_id, sites(name)")
     .eq("workspace", ws)
-    .eq("status", "Actif")
+    // Présents ou en absence : un salarié en arrêt garde son accès
+    .in("status", ["Actif", "Absence"])
     .in("role", ["Chauffeur livreur", "Chef d'equipe"]);
 
   const employees = ((data as any[]) ?? []).map((e) => ({
@@ -101,12 +104,20 @@ export default async function DriverAccountsPage() {
                     <td>{e.site_name}</td>
                     <td>{e.email ?? "—"}</td>
                     <td>
-                      <form action={revokeDriverAccount}>
-                        <input type="hidden" name="employee_id" value={e.id} />
-                        <button className="button ghost" type="submit" title="Révoquer l'accès">
-                          <UserX size={14} aria-hidden="true" /> Révoquer
-                        </button>
-                      </form>
+                      <div className="panel-actions">
+                        <form action={sendDriverResetLink}>
+                          <input type="hidden" name="employee_id" value={e.id} />
+                          <button className="button ghost" type="submit" title="Lui envoyer un lien pour choisir un nouveau mot de passe">
+                            <KeyRound size={14} aria-hidden="true" /> Nouveau mot de passe
+                          </button>
+                        </form>
+                        <form action={revokeDriverAccount}>
+                          <input type="hidden" name="employee_id" value={e.id} />
+                          <button className="button ghost" type="submit" title="Révoquer l'accès">
+                            <UserX size={14} aria-hidden="true" /> Révoquer
+                          </button>
+                        </form>
+                      </div>
                     </td>
                   </tr>
                 ))

@@ -3,8 +3,10 @@
  * Les coûts (monthly_cost, cost_per_km) alimentent la rentabilité des tournées.
  */
 
-import { supa, unwrap } from "@/lib/db";
+import { unwrap } from "@/lib/db";
+import { scopedSupa } from "@/lib/scope";
 import { getWorkspace } from "@/lib/workspace";
+import { parisDateOf, todayParis } from "@/lib/format";
 
 export const MAINTENANCE_TYPES = [
   "Revision",
@@ -33,7 +35,7 @@ export type MaintenanceRow = {
 export async function getMaintenanceRecords(limit = 50): Promise<MaintenanceRow[]> {
   const ws = await getWorkspace();
   const rows = unwrap<any[]>(
-    await supa()
+    await (await scopedSupa())
       .from("maintenance_records")
       .select("*, vehicles(plate)")
       .eq("workspace", ws)
@@ -57,18 +59,27 @@ export type FleetAlert = {
 export async function getFleetAlerts(): Promise<FleetAlert[]> {
   const ws = await getWorkspace();
   const [vehiclesRes, maintenanceRes] = await Promise.all([
-    supa()
+    (await scopedSupa())
       .from("vehicles")
       .select("id, plate, next_inspection, insurance_due_date, sites(name)")
-      .eq("workspace", ws),
-    supa().from("maintenance_records").select("vehicle_id, next_date").eq("workspace", ws),
+      .eq("workspace", ws)
+      .limit(500),
+    // Seules les interventions avec une prochaine échéance comptent, et le
+    // périmètre passe par le véhicule (la table n'a ni société ni site).
+    (await scopedSupa())
+      .from("maintenance_records")
+      .select("vehicle_id, next_date, vehicles!inner(company_id, site_id)")
+      .eq("workspace", ws)
+      .not("next_date", "is", null)
+      .order("next_date", { ascending: false })
+      .limit(999),
   ]);
 
   const vehicles = unwrap<any[]>(vehiclesRes, "vehicles alerts");
   const maintenance = unwrap<any[]>(maintenanceRes, "maintenance alerts");
 
-  const today = new Date().toISOString().slice(0, 10);
-  const horizon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const today = todayParis();
+  const horizon = parisDateOf(new Date(Date.now() + 30 * 86400000).toISOString()) ?? today;
   const alerts: FleetAlert[] = [];
 
   const push = (v: any, kind: FleetAlert["kind"], due: string | null) => {

@@ -24,9 +24,14 @@
  * suivies par le module flotte, que l'on agrège ici pour une vue unique.
  */
 
-import { supa, unwrap } from "@/lib/db";
-import { getWorkspace } from "@/lib/workspace";
+import { cache } from "react";
+import { MAX_ROWS, unwrap } from "@/lib/db";
+import { scopedSupa } from "@/lib/scope";
+import { getScope, getWorkspace } from "@/lib/workspace";
 import { todayParis } from "@/lib/format";
+
+/** Taille maximale des listes de conformité (sous le plafond Supabase). */
+const LIST_LIMIT = MAX_ROWS - 1;
 
 /** Fenêtre d'anticipation : une pièce est « à renouveler » 60 jours avant. */
 export const WARNING_DAYS = 60;
@@ -108,6 +113,9 @@ export type AttestationRow = {
   notes: string | null;
   status: ExpiryStatus;
   days_left: number | null;
+  file_name: string | null;
+  /** Lien de téléchargement signé (5 min), null si aucun fichier joint. */
+  download_url: string | null;
 };
 
 export type ContractorCompliance = {
@@ -173,14 +181,34 @@ export type ComplianceData = {
 const DRIVER_REGULATORY = [
   "FIMO / FCO",
   "Carte conducteur",
+  "Permis B",
   "Permis C",
   "Permis CE",
   "Visite medicale",
   "Titre de sejour",
 ];
 
-/** Socle exigible de tout conducteur : son absence est un manquement. */
-const DRIVER_MANDATORY = ["FIMO / FCO", "Carte conducteur", "Visite medicale"];
+/**
+ * Socle exigible selon le profil RSE de la société du conducteur
+ * (companies.rse_profile, « leger » par défaut) :
+ *   • lourd (> 3,5 t) : FIMO/FCO + carte conducteur (chronotachygraphe)
+ *     + visite médicale + permis C ou CE ;
+ *   • leger (VUL)     : permis B + visite médicale — pas de FIMO ni de carte.
+ * Les permis sont vérifiés à part : pour le lourd, un C OU un CE suffit.
+ */
+const DRIVER_MANDATORY_HEAVY = ["FIMO / FCO", "Carte conducteur", "Visite medicale"];
+const DRIVER_MANDATORY_LIGHT = ["Visite medicale"];
+
+function mandatoryFor(rseProfile: string | null | undefined, has: (category: string) => boolean): string[] {
+  const heavy = rseProfile === "lourd";
+  const required = [...(heavy ? DRIVER_MANDATORY_HEAVY : DRIVER_MANDATORY_LIGHT)];
+  if (heavy) {
+    if (!has("Permis C") && !has("Permis CE")) required.push("Permis C");
+  } else if (!has("Permis B")) {
+    required.push("Permis B");
+  }
+  return required;
+}
 
 /** Rôles qui prennent le volant. */
 const DRIVING_ROLES = ["Chauffeur livreur", "Chef d'equipe"];
@@ -195,53 +223,87 @@ function isCovered(v: { loti_copy_number: string | null; copy_status: ExpiryStat
   return Boolean(v.loti_copy_number) && (v.copy_status === "Valide" || v.copy_status === "A renouveler");
 }
 
-export async function getCompliance(): Promise<ComplianceData> {
-  const ws = await getWorkspace();
-  const s = supa();
+/**
+ * Mise en cache pour la durée de la requête : le tableau de bord et le centre
+ * de notifications la demandent tous deux pour la même page.
+ */
+export const getCompliance = cache(async (workspaceOverride?: string): Promise<ComplianceData> => {
+  // `workspaceOverride` sert aux tâches planifiées, qui n'ont pas de cookie de session.
+  const ws = workspaceOverride ?? (await getWorkspace());
+  const s = (await scopedSupa());
+  const scope = await getScope();
   const today = todayParis();
   const horizon = new Date(Date.parse(`${today}T00:00:00Z`) + WARNING_DAYS * 86400000)
     .toISOString()
     .slice(0, 10);
 
+  // Les tables sans colonne de périmètre (attestations, dossiers salariés)
+  // sont filtrées par JOINTURE EMBARQUÉE sur leur parent (`!inner` + filtre
+  // sur ses colonnes), jamais par une liste d'ids réinjectée en `.in()`.
+  const scopeOn = (parent: string, cols: { company: string; site: string }): { column: string; value: string } | null => {
+    if (scope.role === "chef_site" && scope.site_id) return { column: `${parent}.${cols.site}`, value: scope.site_id };
+    if ((scope.role === "chef_site" || scope.role === "gerant_societe") && scope.company_id) {
+      return { column: `${parent}.${cols.company}`, value: scope.company_id };
+    }
+    return null;
+  };
+  const attestationScope = scopeOn("contractors", { site: "site_id", company: "sites.company_id" });
+  let attestationsQ = s.from("contractor_attestations").select("*, contractors!inner(site_id, sites!inner(company_id))").eq("workspace", ws);
+  if (attestationScope) attestationsQ = attestationsQ.eq(attestationScope.column, attestationScope.value);
+  // `contractors` n'a qu'un site : un gérant de société est filtré par la
+  // société de ce site (TABLE_SCOPE ne connaît que le site).
+  let contractorsQ = s.from("contractors").select("id, name, status, site_id, sites!inner(name, company_id)").eq("workspace", ws);
+  if (scope.role === "gerant_societe" && scope.company_id) contractorsQ = contractorsQ.eq("sites.company_id", scope.company_id);
+  const docScope = scopeOn("employees", { site: "site_id", company: "company_id" });
+  let docsQ = s
+    .from("employee_documents")
+    .select("id, employee_id, category, expires_on, employees!inner(first_name, last_name, status, role, company_id, site_id, sites(name))")
+    .eq("workspace", ws)
+    .in("category", DRIVER_REGULATORY);
+  if (docScope) docsQ = docsQ.eq(docScope.column, docScope.value);
+
   const [licencesRes, vehiclesRes, companiesRes, attestationsRes, contractorsRes, tourneesRes, docsRes, driversRes] =
     await Promise.all([
-      s.from("transport_licences").select("*").eq("workspace", ws),
+      s.from("transport_licences").select("*").eq("workspace", ws).limit(LIST_LIMIT),
       s
         .from("vehicles")
         .select("id, plate, brand, model, status, company_id, loti_copy_number, loti_copy_expires_on, next_inspection, insurance_due_date")
-        .eq("workspace", ws),
-      s.from("companies").select("id, name"),
-      s.from("contractor_attestations").select("*").eq("workspace", ws),
-      s.from("contractors").select("id, name, status, site_id, sites(name)").eq("workspace", ws),
+        .eq("workspace", ws)
+        .limit(LIST_LIMIT),
+      s.from("companies").select("id, name, rse_profile"),
+      attestationsQ.limit(LIST_LIMIT),
+      contractorsQ.limit(LIST_LIMIT),
+      // Un an d'horizon suffit : au-delà, la vigilance aura été redemandée.
       s
         .from("tournees")
         .select("id, contractor_id, scheduled_date, status")
         .eq("workspace", ws)
         .not("contractor_id", "is", null)
         .neq("status", "Annulee")
-        .gte("scheduled_date", today),
-      s
-        .from("employee_documents")
-        .select("id, employee_id, category, expires_on, employees(first_name, last_name, status, role, sites(name))")
-        .eq("workspace", ws),
+        .gte("scheduled_date", today)
+        .lte("scheduled_date", new Date(Date.parse(`${today}T00:00:00Z`) + 365 * 86400000).toISOString().slice(0, 10))
+        .limit(LIST_LIMIT),
+      docsQ.limit(LIST_LIMIT),
       s
         .from("employees")
-        .select("id, first_name, last_name, role, sites(name)")
+        .select("id, first_name, last_name, role, company_id, sites(name)")
         .eq("workspace", ws)
         .eq("status", "Actif")
-        .in("role", DRIVING_ROLES),
+        .in("role", DRIVING_ROLES)
+        .limit(LIST_LIMIT),
     ]);
 
   const licencesRaw = unwrap<any[]>(licencesRes, "licences");
   const vehiclesRaw = unwrap<any[]>(vehiclesRes, "vehicles compliance");
   const companies = unwrap<any[]>(companiesRes, "companies");
-  const attestationsRaw = unwrap<any[]>(attestationsRes, "attestations");
   const contractorsRaw = unwrap<any[]>(contractorsRes, "contractors");
+  const attestationsRaw = unwrap<any[]>(attestationsRes, "attestations");
   const tournees = unwrap<any[]>(tourneesRes, "contractor tournees");
   const docs = unwrap<any[]>(docsRes, "driver docs");
   const activeDrivers = unwrap<any[]>(driversRes, "active drivers");
 
   const companyName = new Map<string, string>(companies.map((c) => [c.id, c.name]));
+  const companyProfile = new Map<string, string>(companies.map((c) => [c.id, c.rse_profile ?? "leger"]));
 
   // ── Véhicules : copie conforme + échéances ────────────────────────────────
   const vehicles: VehicleCopyRow[] = vehiclesRaw
@@ -315,9 +377,22 @@ export async function getCompliance(): Promise<ComplianceData> {
     .sort((a, b) => b.without_copy - a.without_copy || a.company_name.localeCompare(b.company_name));
 
   // ── Sous-traitants : attestation de vigilance ─────────────────────────────
+  // URLs signées courtes (5 min) : le fichier reste privé, le lien expire
+  // vite. Signées EN UNE FOIS pour tout le lot (plus de N+1 requêtes).
+  const filePaths = attestationsRaw.map((a) => a.file_path).filter((p): p is string => Boolean(p));
+  const signedByPath = new Map<string, string>();
+  if (filePaths.length > 0) {
+    const { data: signed, error } = await s.storage.from("attestations").createSignedUrls(filePaths, 300);
+    if (error) throw new Error(`Supabase [attestations signed urls]: ${error.message}`);
+    for (const item of signed ?? []) {
+      if (item.path && item.signedUrl && !item.error) signedByPath.set(item.path, item.signedUrl);
+    }
+  }
   const attestationsByContractor = new Map<string, AttestationRow[]>();
   for (const a of attestationsRaw) {
     const row: AttestationRow = {
+      file_name: a.file_name ?? null,
+      download_url: a.file_path ? (signedByPath.get(a.file_path) ?? null) : null,
       id: a.id,
       contractor_id: a.contractor_id,
       contractor_name: "",
@@ -394,8 +469,9 @@ export async function getCompliance(): Promise<ComplianceData> {
       items: [],
       worst: "Valide",
     };
-    for (const category of DRIVER_MANDATORY) {
-      if (entry.items.some((i) => i.category === category)) continue;
+    const has = (category: string) => entry.items.some((i) => i.category === category);
+    for (const category of mandatoryFor(companyProfile.get(emp.company_id), has)) {
+      if (has(category)) continue;
       entry.items.push({ category, expires_on: null, status: "Manquant", days_left: null });
       if (rank.Manquant > rank[entry.worst]) entry.worst = "Manquant";
     }
@@ -457,4 +533,4 @@ export async function getCompliance(): Promise<ComplianceData> {
       drivers_at_risk: driversKo,
     },
   };
-}
+});

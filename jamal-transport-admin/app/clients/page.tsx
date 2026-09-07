@@ -1,13 +1,19 @@
+import { DeleteButton } from "@/components/delete-button";
 import { Plus } from "lucide-react";
-import { createClient } from "@/app/actions";
+import { archiveClient, createClient, deleteClient } from "@/app/actions";
+import { StatusPill } from "@/components/status-pill";
 import { PageHeader } from "@/components/page-header";
+import { SiretAutofill } from "@/components/siret-autofill";
 import { formatCurrency, formatNumber } from "@/lib/format";
 import { getCompanyOptions } from "@/lib/queries";
 import { getClients } from "@/lib/missions";
+import { modulePageGuard } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function ClientsPage() {
+  // Écran du module Exploitation : refusé si le module n'est pas activé.
+  await modulePageGuard("exploitation");
   const clients = await getClients();
   const companies = await getCompanyOptions();
   const revenue = clients.reduce((sum, c) => sum + c.revenue, 0);
@@ -50,8 +56,13 @@ export default async function ClientsPage() {
               <input id="contact_name" name="contact_name" />
             </div>
             <div className="field">
-              <label htmlFor="siret">SIRET</label>
-              <input id="siret" name="siret" inputMode="numeric" maxLength={14} />
+              <label htmlFor="siret">SIRET ou SIREN</label>
+              <input id="siret" name="siret" inputMode="numeric" maxLength={14} placeholder="Tape le numéro, puis clique le bouton" />
+              <SiretAutofill />
+            </div>
+            <div className="field">
+              <label htmlFor="vat_number">N° TVA intracommunautaire</label>
+              <input id="vat_number" name="vat_number" placeholder="FRXX123456789" />
             </div>
             <div className="field">
               <label htmlFor="email">Email</label>
@@ -99,6 +110,7 @@ export default async function ClientsPage() {
                   <th>Société</th>
                   <th>Missions</th>
                   <th>CA</th>
+                  <th>État</th>
                 </tr>
               </thead>
               <tbody>
@@ -107,6 +119,7 @@ export default async function ClientsPage() {
                     <td className="strong-cell">
                       {client.name}
                       {client.siret ? <div className="muted-note">SIRET {client.siret}</div> : null}
+                      {client.vat_number ? <div className="muted-note">TVA {client.vat_number}</div> : null}
                     </td>
                     <td>
                       {client.contact_name ?? "—"}
@@ -116,6 +129,18 @@ export default async function ClientsPage() {
                     <td>{client.company_name}</td>
                     <td>{formatNumber(client.missions_count)}</td>
                     <td>{formatCurrency(client.revenue)}</td>
+                    <td>
+                      <StatusPill value={client.status} />
+                      {/* Archivé : plus proposé pour une nouvelle mission ; l'historique reste. */}
+                      <form action={archiveClient} className="inline-form">
+                        <input type="hidden" name="id" value={client.id} />
+                        <input type="hidden" name="status" value={client.status === "Archive" ? "Actif" : "Archive"} />
+                        <button className="button ghost" type="submit">{client.status === "Archive" ? "Réactiver" : "Archiver"}</button>
+                      </form>
+                      {/* Suppression réservée à un client jamais utilisé : le
+                          serveur refuse dès qu'une facture ou une mission existe. */}
+                      <DeleteButton action={deleteClient} id={client.id} quoi={`le client « ${client.name} »`} />
+                    </td>
                   </tr>
                 ))}
               </tbody>

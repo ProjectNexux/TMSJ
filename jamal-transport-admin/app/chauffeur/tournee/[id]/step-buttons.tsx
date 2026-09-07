@@ -9,7 +9,11 @@ const STEPS = [
   { key: "en_livraison", label: "En livraison" },
 ];
 
-/** Progression d'étape, avec la position GPS jointe au moment du clic. */
+/**
+ * Progression d'étape, avec la position GPS jointe au moment du clic. Seule
+ * l'étape SUIVANTE est cliquable : pas de saut, pas de retour en arrière
+ * (même règle que le serveur).
+ */
 export function StepButtons({ missionId, current }: { missionId: string; current: string }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +29,8 @@ export function StepButtons({ missionId, current }: { missionId: string; current
       if (lng != null) data.set("lng", String(lng));
       start(async () => {
         try {
-          await updateDeliveryStep(data);
+          const res = await updateDeliveryStep(data);
+          if (!res.ok) setError(res.error);
         } catch (e) {
           setError(e instanceof Error ? e.message : "Erreur");
         }
@@ -51,7 +56,7 @@ export function StepButtons({ missionId, current }: { missionId: string; current
           type="button"
           className={index <= currentIndex ? "driver-step done" : "driver-step"}
           onClick={() => send(step.key)}
-          disabled={pending || index <= currentIndex}
+          disabled={pending || index !== currentIndex + 1}
         >
           {step.label}
         </button>
